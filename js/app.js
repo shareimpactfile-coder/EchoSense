@@ -13,6 +13,7 @@ import { createTranslator } from './i18n.js';
 
 const i18n = createTranslator('en');
 const ESCALATION_STORAGE_KEY = 'aar_escalation_config_v1';
+const MIC_GAIN_STORAGE_KEY = 'aar_mic_gain_v1';
 let deferredPrompt = null;
 
 // DOM Elements
@@ -44,7 +45,6 @@ const dom = {
   heroIcon: document.getElementById('hero-icon'),
   heroTierBadge: document.getElementById('hero-tier-badge'),
   heroSoundName: document.getElementById('hero-sound-name'),
-  heroSimBadge: document.getElementById('hero-sim-badge'),
   heroSubtext: document.getElementById('hero-subtext'),
   heroConfidenceBar: document.getElementById('hero-confidence-bar'),
   heroConfidenceVal: document.getElementById('hero-confidence-val'),
@@ -68,6 +68,8 @@ const dom = {
   historyList: document.getElementById('history-list'),
   btnClearHistory: document.getElementById('btn-clear-history'),
 
+  sliderMicGain: document.getElementById('slider-mic-gain'),
+  valMicGain: document.getElementById('val-mic-gain'),
   sliderThreshold: document.getElementById('slider-threshold'),
   valThreshold: document.getElementById('val-threshold'),
   sliderWindow: document.getElementById('slider-window'),
@@ -91,15 +93,9 @@ const dom = {
   btnSynthSmoke: document.getElementById('btn-synth-smoke'),
   btnSynthKnock: document.getElementById('btn-synth-knock'),
   btnSynthStop: document.getElementById('btn-synth-stop'),
-
-  btnSimSiren: document.getElementById('btn-sim-siren'),
-  btnSimBaby: document.getElementById('btn-sim-baby'),
-  btnSimKnock: document.getElementById('btn-sim-knock'),
-  btnSimSpike: document.getElementById('btn-sim-spike'),
-  btnSimPassingSiren: document.getElementById('btn-sim-passing-siren'),
-  btnSimSustained: document.getElementById('btn-sim-sustained'),
-  btnSimStop: document.getElementById('btn-sim-stop'),
-  simStatusBanner: document.getElementById('sim-status-banner'),
+  inputTestAudioFile: document.getElementById('input-test-audio-file'),
+  btnTestAudioFile: document.getElementById('btn-test-audio-file'),
+  testPipelineStatus: document.getElementById('test-pipeline-status'),
 
   nightGuardPanel: document.getElementById('night-guard-panel'),
   nightPulseDot: document.getElementById('night-pulse-dot'),
@@ -123,7 +119,6 @@ const appState = {
   micRunning: false,
   captureMode: 'idle',
   rafId: null,
-  simTimer: null,
   history: [],
   lastSnapshot: null,
   lastTop5: [],
@@ -131,14 +126,34 @@ const appState = {
   wakeLock: null,
   wakeLockSupported: 'wakeLock' in navigator,
   nightClockTimer: null,
-  simRestoreConfig: null,
 };
+
+function loadMicGain() {
+  try {
+    const raw = localStorage.getItem(MIC_GAIN_STORAGE_KEY);
+    const parsed = Number(raw);
+    if (!Number.isNaN(parsed) && parsed >= 1.0 && parsed <= 4.0) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 2.0;
+}
+
+function saveMicGain(value) {
+  try {
+    localStorage.setItem(MIC_GAIN_STORAGE_KEY, String(value));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 // Instantiate Core Modules
 const spectrogram = new SpectrogramRenderer(dom.spectrogramCanvas, { maxFreqHz: 8000 });
 
 const fsm = new AlertFSM({
-  baseThreshold: 0.45,
+  baseThreshold: 0.38,
   windowSize: 3,
   cooldownMs: 2500,
   localAlertHoldMs: 2000,
@@ -159,6 +174,7 @@ const aiClassifier = new AIClassifier({
 });
 
 const audioEngine = new AudioEngine({
+  micGain: loadMicGain(),
   onPcmChunk: handlePcmChunk,
   onStateChange: ({ running, mode, sampleRate }) => {
     appState.micRunning = running;
@@ -168,6 +184,9 @@ const audioEngine = new AudioEngine({
   },
   onSynthStateChange: (activeType) => {
     dom.btnSynthStop.hidden = !activeType;
+    if (!activeType) {
+      dom.testPipelineStatus.hidden = true;
+    }
     syncAnimationLoop();
   },
   onError: (err) => {
@@ -180,9 +199,6 @@ const audioEngine = new AudioEngine({
    AI Inference & Audio Frame Handling
    ========================================================================== */
 function handlePcmChunk({ pcm, sampleRate }) {
-  // Ignore real mic silence/noise if Judge Demo FSM simulator is actively running
-  if (appState.simTimer) return;
-
   if (aiClassifier.status !== 'ready') return;
 
   const { predictions, top5, latencyMs } = aiClassifier.classify(pcm, sampleRate);
@@ -336,8 +352,7 @@ function renderFsmSnapshot(snapshot) {
   dom.heroConfidenceVal.textContent = `${smoothedPct}%`;
   dom.heroRawVal.textContent = `${rawPct}%`;
 
-  // Simulated tag & Acknowledge button
-  dom.heroSimBadge.hidden = !primary.isSimulated || state === FSM_STATES.IDLE;
+  // Acknowledge button visibility
   const isEscalating =
     primary.escalationStage === ESCALATION_STAGES.SUSTAINED_VERIFYING ||
     primary.escalationStage === ESCALATION_STAGES.ESCALATED_DISPATCH;
@@ -600,135 +615,39 @@ function escapeHtml(str) {
 }
 
 /* ==========================================================================
-   Judge Demo FSM Pipeline Simulator
+   Genuine YAMNet Audio Testing (Synthesized Signals & Uploaded Clips)
    ========================================================================== */
-const SIM_SCENARIOS = {
-  siren: [
-    { top: [{ categoryName: 'Traffic noise, roadway noise', score: 0.42 }, { categoryName: 'Siren', score: 0.28 }] },
-    { top: [{ categoryName: 'Siren', score: 0.56 }, { categoryName: 'Civil defense siren', score: 0.31 }] },
-    { top: [{ categoryName: 'Siren', score: 0.78 }, { categoryName: 'Police car (siren)', score: 0.54 }] },
-    { top: [{ categoryName: 'Siren', score: 0.86 }, { categoryName: 'Emergency vehicle', score: 0.61 }] },
-    { top: [{ categoryName: 'Siren', score: 0.74 }, { categoryName: 'Traffic noise, roadway noise', score: 0.21 }] },
-    { top: [{ categoryName: 'Siren', score: 0.33 }, { categoryName: 'Traffic noise, roadway noise', score: 0.40 }] },
-    { top: [{ categoryName: 'Traffic noise, roadway noise', score: 0.45 }, { categoryName: 'Siren', score: 0.14 }] },
-    { top: [{ categoryName: 'Silence', score: 0.62 }, { categoryName: 'Siren', score: 0.06 }] },
-  ],
-  baby: [
-    { top: [{ categoryName: 'Speech', score: 0.35 }, { categoryName: 'Baby cry, infant cry', score: 0.32 }] },
-    { top: [{ categoryName: 'Baby cry, infant cry', score: 0.64 }, { categoryName: 'Crying, sobbing', score: 0.48 }] },
-    { top: [{ categoryName: 'Baby cry, infant cry', score: 0.81 }, { categoryName: 'Crying, sobbing', score: 0.61 }] },
-    { top: [{ categoryName: 'Baby cry, infant cry', score: 0.75 }, { categoryName: 'Speech', score: 0.18 }] },
-    { top: [{ categoryName: 'Speech', score: 0.42 }, { categoryName: 'Baby cry, infant cry', score: 0.19 }] },
-    { top: [{ categoryName: 'Silence', score: 0.58 }, { categoryName: 'Baby cry, infant cry', score: 0.08 }] },
-  ],
-  knock: [
-    { top: [{ categoryName: 'Doorbell', score: 0.44 }, { categoryName: 'Ding-dong', score: 0.36 }] },
-    { top: [{ categoryName: 'Doorbell', score: 0.71 }, { categoryName: 'Knock', score: 0.42 }] },
-    { top: [{ categoryName: 'Doorbell', score: 0.83 }, { categoryName: 'Ding-dong', score: 0.67 }] },
-    { top: [{ categoryName: 'Knock', score: 0.59 }, { categoryName: 'Doorbell', score: 0.28 }] },
-    { top: [{ categoryName: 'Silence', score: 0.55 }, { categoryName: 'Doorbell', score: 0.11 }] },
-    { top: [{ categoryName: 'Silence', score: 0.68 }, { categoryName: 'Doorbell', score: 0.05 }] },
-  ],
-  spike: [
-    // Single 1-frame burst gets attenuated by moving average & rejected by VERIFYING confirmation
-    { top: [{ categoryName: 'Silence', score: 0.70 }, { categoryName: 'Siren', score: 0.05 }] },
-    { top: [{ categoryName: 'Siren', score: 0.88 }, { categoryName: 'Noise', score: 0.31 }] },
-    { top: [{ categoryName: 'Silence', score: 0.65 }, { categoryName: 'Siren', score: 0.07 }] },
-    { top: [{ categoryName: 'Silence', score: 0.74 }, { categoryName: 'Siren', score: 0.04 }] },
-    { top: [{ categoryName: 'Silence', score: 0.78 }, { categoryName: 'Siren', score: 0.02 }] },
-  ],
-  passingSiren: [
-    // ~12s passing siren (23 frames * 500ms) followed by silence -> Stage 1 & 2 stand down cleanly without dispatch
-    ...Array.from({ length: 23 }, (_, i) => ({
-      top: [
-        { categoryName: 'Siren', score: i < 2 ? 0.52 : i > 19 ? 0.50 : 0.84 },
-        { categoryName: 'Police car (siren)', score: 0.58 },
-      ],
-    })),
-    ...Array.from({ length: 10 }, () => ({
-      top: [
-        { categoryName: 'Silence', score: 0.72 },
-        { categoryName: 'Siren', score: 0.05 },
-      ],
-    })),
-  ],
-  sustained: [
-    // Pulsed indoor smoke alarm (with a 2-frame chirp gap) -> tolerates gap and reaches Stage 3
-    ...Array.from({ length: 8 }, () => ({
-      top: [
-        { categoryName: 'Smoke detector, smoke alarm', score: 0.86 },
-        { categoryName: 'Alarm', score: 0.64 },
-      ],
-    })),
-    { top: [{ categoryName: 'Silence', score: 0.60 }, { categoryName: 'Smoke detector, smoke alarm', score: 0.08 }] },
-    { top: [{ categoryName: 'Silence', score: 0.62 }, { categoryName: 'Smoke detector, smoke alarm', score: 0.06 }] },
-    ...Array.from({ length: 12 }, () => ({
-      top: [
-        { categoryName: 'Smoke detector, smoke alarm', score: 0.88 },
-        { categoryName: 'Fire alarm', score: 0.67 },
-      ],
-    })),
-  ],
-};
-
-function stopSimulation() {
-  if (appState.simTimer) {
-    clearInterval(appState.simTimer);
-    appState.simTimer = null;
+async function runGenuineSynthTest(type) {
+  dom.testPipelineStatus.hidden = false;
+  if (aiClassifier.status !== 'ready') {
+    dom.testPipelineStatus.textContent = i18n.t('testLoadingModel');
+    await aiClassifier.init();
   }
-  if (appState.simRestoreConfig) {
-    fsm.setConfig(appState.simRestoreConfig);
-    appState.simRestoreConfig = null;
-  }
-  dom.btnSimStop.hidden = true;
-  dom.simStatusBanner.hidden = true;
+  fsm.reset();
+  dom.testPipelineStatus.textContent = i18n.t('testRunningSynth');
+  await audioEngine.playSynthTest(type);
 }
 
-function startSimulation(scenarioKey) {
-  stopSimulation();
-  fsm.reset();
-
-  const frames = SIM_SCENARIOS[scenarioKey];
-  if (!frames) return;
-
-  if (scenarioKey === 'sustained') {
-    appState.simRestoreConfig = {
-      sustainedThresholdMs: Number(dom.selectSustainedThreshold.value),
-      localAlertHoldMs: 2000,
-    };
-    // Fast-forward threshold (8s) so judges watch Stage 1 -> Stage 2 countdown -> Stage 3 escalation quickly
-    fsm.setConfig({ sustainedThresholdMs: 8000, localAlertHoldMs: 1500 });
-  } else if (scenarioKey === 'passingSiren') {
-    appState.simRestoreConfig = {
-      sustainedThresholdMs: Number(dom.selectSustainedThreshold.value),
-      localAlertHoldMs: 2000,
-    };
-    // Use 30s threshold so a 12s passing siren demonstrates automatic stand-down without escalation
-    fsm.setConfig({ sustainedThresholdMs: 30000, localAlertHoldMs: 1500 });
+async function runGenuineFileTest() {
+  const file = dom.inputTestAudioFile.files?.[0];
+  if (!file) {
+    dom.testPipelineStatus.hidden = false;
+    dom.testPipelineStatus.textContent = i18n.t('testNoFileSelected');
+    return;
   }
 
-  let idx = 0;
-  dom.btnSimStop.hidden = false;
-  dom.simStatusBanner.hidden = false;
-
-  const step = () => {
-    if (idx >= frames.length) {
-      stopSimulation();
-      return;
+  dom.testPipelineStatus.hidden = false;
+  try {
+    if (aiClassifier.status !== 'ready') {
+      dom.testPipelineStatus.textContent = i18n.t('testLoadingModel');
+      await aiClassifier.init();
     }
-    const frame = frames[idx];
-    idx += 1;
-
-    dom.metricLatency.textContent = '0.0 ms (SIM)';
-    appState.lastTop5 = frame.top;
-    renderTop5(frame.top);
-
-    const tierScores = aggregateTierScores(frame.top);
-    fsm.processFrame(tierScores, { isSimulated: true });
-  };
-
-  step();
-  appState.simTimer = setInterval(step, 500);
+    fsm.reset();
+    dom.testPipelineStatus.textContent = `${i18n.t('testRunningFile')}: ${file.name}`;
+    await audioEngine.playAudioFileTest(file);
+  } catch (err) {
+    dom.testPipelineStatus.textContent = `${i18n.t('testFileError')} (${err?.message || 'Error'})`;
+  }
 }
 
 /* ==========================================================================
@@ -858,11 +777,9 @@ function saveEscalationConfig() {
     // Ignore storage quota errors
   }
 
-  if (!appState.simRestoreConfig) {
-    fsm.setConfig({
-      sustainedThresholdMs: cfg.sustainedThresholdMs,
-    });
-  }
+  fsm.setConfig({
+    sustainedThresholdMs: cfg.sustainedThresholdMs,
+  });
   if (appState.lastSnapshot) {
     renderFsmSnapshot(appState.lastSnapshot);
   }
@@ -972,7 +889,7 @@ async function toggleMicrophone() {
     return;
   }
 
-  stopSimulation();
+  audioEngine.stopSynth();
   dom.micErrorBanner.hidden = true;
 
   try {
@@ -1019,6 +936,13 @@ dom.btnClearHistory.addEventListener('click', () => {
 });
 
 // DSP & FSM Tuning Sliders
+dom.sliderMicGain.addEventListener('input', () => {
+  const val = Number(dom.sliderMicGain.value);
+  dom.valMicGain.textContent = `${val.toFixed(1)}x`;
+  audioEngine.setMicGain(val);
+  saveMicGain(val);
+});
+
 dom.sliderThreshold.addEventListener('input', () => {
   const val = Number(dom.sliderThreshold.value);
   dom.valThreshold.textContent = val.toFixed(2);
@@ -1051,20 +975,12 @@ dom.toggleCritical.addEventListener('change', syncTierToggles);
 dom.toggleWarning.addEventListener('change', syncTierToggles);
 dom.toggleInfo.addEventListener('change', syncTierToggles);
 
-// Judge Demo Lab: Synthesizer
-dom.btnSynthSiren.addEventListener('click', () => audioEngine.playSynthTest('siren'));
-dom.btnSynthSmoke.addEventListener('click', () => audioEngine.playSynthTest('smoke'));
-dom.btnSynthKnock.addEventListener('click', () => audioEngine.playSynthTest('knock'));
+// Test & Calibration: Genuine YAMNet WASM Inference on Synthesized Signals & Audio Files
+dom.btnSynthSiren.addEventListener('click', () => runGenuineSynthTest('siren'));
+dom.btnSynthSmoke.addEventListener('click', () => runGenuineSynthTest('smoke'));
+dom.btnSynthKnock.addEventListener('click', () => runGenuineSynthTest('knock'));
 dom.btnSynthStop.addEventListener('click', () => audioEngine.stopSynth());
-
-// Judge Demo Lab: FSM Simulator
-dom.btnSimSiren.addEventListener('click', () => startSimulation('siren'));
-dom.btnSimBaby.addEventListener('click', () => startSimulation('baby'));
-dom.btnSimKnock.addEventListener('click', () => startSimulation('knock'));
-dom.btnSimSpike.addEventListener('click', () => startSimulation('spike'));
-dom.btnSimPassingSiren.addEventListener('click', () => startSimulation('passingSiren'));
-dom.btnSimSustained.addEventListener('click', () => startSimulation('sustained'));
-dom.btnSimStop.addEventListener('click', () => stopSimulation());
+dom.btnTestAudioFile.addEventListener('click', () => runGenuineFileTest());
 
 // Escalation Configuration & Test Dispatch
 dom.selectSustainedThreshold.addEventListener('change', saveEscalationConfig);
@@ -1176,8 +1092,11 @@ if (typeof standaloneMedia.addEventListener === 'function') {
 // Periodic cooldown timer ticker
 setInterval(() => fsm.tick(), 250);
 
-// Initial render + Escalation Config + Model Preload + Service Worker Registration
+// Initial render + Mic Gain + Escalation Config + Model Preload + Service Worker Registration
 i18n.setLang('en');
+const initialMicGain = loadMicGain();
+dom.sliderMicGain.value = initialMicGain.toFixed(1);
+dom.valMicGain.textContent = `${initialMicGain.toFixed(1)}x`;
 syncInstallButtonVisibility();
 loadEscalationConfig();
 updateNightWakeLockLabel();

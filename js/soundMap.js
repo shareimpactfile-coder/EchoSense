@@ -1,7 +1,7 @@
 /**
  * Sound Mapping & Accessibility Tier Definitions
  * Maps official YAMNet AudioSet class names into 3 deterministic safety tiers:
- * CRITICAL, WARNING, and INFO, with icons, vibration patterns, and bilingual keys.
+ * CRITICAL, WARNING, and INFO, with multi-class probability pooling for real-room reliability.
  */
 
 export const TIER_ORDER = ['CRITICAL', 'WARNING', 'INFO'];
@@ -14,7 +14,8 @@ export const TIERS = {
     bgTint: 'rgba(239, 68, 68, 0.14)',
     borderTint: 'rgba(239, 68, 68, 0.65)',
     vibrationPattern: [300, 100, 300, 100, 300], // SOS-style urgent pulse
-    thresholdOffset: 0.0,
+    upperThreshold: 0.38,
+    lowerThreshold: 0.18,
     confirmFrames: 2,
     i18nKey: 'tierCritical',
   },
@@ -25,7 +26,8 @@ export const TIERS = {
     bgTint: 'rgba(245, 158, 11, 0.14)',
     borderTint: 'rgba(245, 158, 11, 0.6)',
     vibrationPattern: [200, 100, 200], // Double-pulse
-    thresholdOffset: 0.05,
+    upperThreshold: 0.32,
+    lowerThreshold: 0.16,
     confirmFrames: 2,
     i18nKey: 'tierWarning',
   },
@@ -36,7 +38,8 @@ export const TIERS = {
     bgTint: 'rgba(56, 189, 248, 0.12)',
     borderTint: 'rgba(56, 189, 248, 0.55)',
     vibrationPattern: [120], // Single pulse
-    thresholdOffset: 0.10,
+    upperThreshold: 0.35,
+    lowerThreshold: 0.18,
     confirmFrames: 2,
     i18nKey: 'tierInfo',
   },
@@ -95,6 +98,9 @@ export const SOUND_MAP = {
   // WARNING
   'Baby cry, infant cry': { tier: 'WARNING', icon: 'baby', i18nKey: 'sndBabyCry' },
   'Crying, sobbing': { tier: 'WARNING', icon: 'baby', i18nKey: 'sndCrying' },
+  'Whimper': { tier: 'WARNING', icon: 'baby', i18nKey: 'sndWhimper' },
+  'Wail, moan': { tier: 'WARNING', icon: 'baby', i18nKey: 'sndWail' },
+  'Child speech, kid speaking': { tier: 'WARNING', icon: 'baby', i18nKey: 'sndChildSpeech' },
   'Doorbell': { tier: 'WARNING', icon: 'door', i18nKey: 'sndDoorbell' },
   'Ding-dong': { tier: 'WARNING', icon: 'door', i18nKey: 'sndDingDong' },
   'Knock': { tier: 'WARNING', icon: 'door', i18nKey: 'sndKnock' },
@@ -132,16 +138,16 @@ export function lookupSound(categoryName) {
 }
 
 /**
- * Given raw YAMNet predictions [{ categoryName, score }], compute the
- * strongest mapped prediction per safety tier (`CRITICAL`, `WARNING`, `INFO`).
- * Returns a map keyed by tier ID with `{ score, label, icon, i18nKey }`.
+ * Multi-class tier pooling: sums probabilities across all matching AudioSet classes
+ * within the same tier (clamped to 1.0) so split predictions (e.g. Baby cry + Crying, sobbing)
+ * reliably trigger detection, while keeping the highest-scoring individual class as label.
  * @param {Array<{categoryName: string, score: number}>} predictions
  */
 export function aggregateTierScores(predictions) {
   const result = {
-    CRITICAL: { score: 0, label: null, icon: 'radar', i18nKey: null },
-    WARNING: { score: 0, label: null, icon: 'radar', i18nKey: null },
-    INFO: { score: 0, label: null, icon: 'radar', i18nKey: null },
+    CRITICAL: { score: 0, topScore: 0, label: null, icon: 'radar', i18nKey: null },
+    WARNING: { score: 0, topScore: 0, label: null, icon: 'radar', i18nKey: null },
+    INFO: { score: 0, topScore: 0, label: null, icon: 'radar', i18nKey: null },
   };
 
   if (!Array.isArray(predictions)) return result;
@@ -149,9 +155,13 @@ export function aggregateTierScores(predictions) {
   for (const item of predictions) {
     const mapped = SOUND_MAP[item.categoryName];
     if (!mapped) continue;
+
+    const val = Math.max(0, Number(item.score) || 0);
     const tierBucket = result[mapped.tier];
-    if (item.score > tierBucket.score) {
-      tierBucket.score = item.score;
+    tierBucket.score = Math.min(1.0, tierBucket.score + val);
+
+    if (val > tierBucket.topScore) {
+      tierBucket.topScore = val;
       tierBucket.label = item.categoryName;
       tierBucket.icon = mapped.icon;
       tierBucket.i18nKey = mapped.i18nKey;
@@ -160,3 +170,5 @@ export function aggregateTierScores(predictions) {
 
   return result;
 }
+
+export const aggregateTiersScores = aggregateTierScores;

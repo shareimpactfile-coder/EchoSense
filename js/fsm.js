@@ -41,7 +41,7 @@ export class AlertFSM {
    * @param {Function} [options.onUpdate] Callback(snapshot) fired on every processed frame or escalation update
    */
   constructor(options = {}) {
-    this.baseThreshold = options.baseThreshold ?? 0.45;
+    this.baseThreshold = options.baseThreshold ?? TIERS.CRITICAL.upperThreshold;
     this.windowSize = clamp(Math.round(options.windowSize ?? 3), 1, 5);
     this.cooldownMs = clamp(options.cooldownMs ?? 2500, 500, 10000);
     this.localAlertHoldMs = clamp(options.localAlertHoldMs ?? 2000, 0, 10000);
@@ -104,8 +104,9 @@ export class AlertFSM {
    */
   getThresholds(tierId) {
     const tier = TIERS[tierId];
-    const upper = clamp(this.baseThreshold + tier.thresholdOffset, 0.2, 0.9);
-    const lower = clamp(upper * 0.52, 0.1, upper - 0.12);
+    const delta = this.baseThreshold - TIERS.CRITICAL.upperThreshold;
+    const upper = clamp(tier.upperThreshold + delta, 0.16, 0.9);
+    const lower = clamp(tier.lowerThreshold + delta * 0.5, 0.08, upper - 0.1);
     return {
       upper: Number(upper.toFixed(3)),
       lower: Number(lower.toFixed(3)),
@@ -124,7 +125,7 @@ export class AlertFSM {
     enabledTiers,
   } = {}) {
     if (typeof baseThreshold === 'number' && !Number.isNaN(baseThreshold)) {
-      this.baseThreshold = clamp(baseThreshold, 0.2, 0.8);
+      this.baseThreshold = clamp(baseThreshold, 0.16, 0.8);
     }
     if (typeof windowSize === 'number' && !Number.isNaN(windowSize)) {
       this.windowSize = clamp(Math.round(windowSize), 1, 5);

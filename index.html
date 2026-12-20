@@ -121,11 +121,10 @@
             <div class="hero-copy">
               <div class="hero-title-row">
                 <span id="hero-tier-badge" class="tier-pill mono" hidden>CRITICAL</span>
-                <span id="hero-sim-badge" class="sim-badge mono" hidden data-i18n="simulatedTag">[SIMULATED]</span>
               </div>
               <h2 id="hero-sound-name" class="hero-title" data-i18n="heroStandbyTitle">Ready to Listen</h2>
               <p id="hero-subtext" class="hero-subtext" data-i18n="heroStandbySub">
-                Press "Start Radar" for live mic detection, or open the Judge Demo Lab below.
+                Press "Start Radar" for live mic detection, or open Test &amp; Calibration below.
               </p>
             </div>
           </div>
@@ -376,10 +375,19 @@
           <div class="sliders-col">
             <div class="control-group">
               <div class="control-header">
-                <label for="slider-threshold" data-i18n="sliderThresholdLabel">Detection Sensitivity (Upper Threshold)</label>
-                <span id="val-threshold" class="mono control-val">0.45</span>
+                <label for="slider-mic-gain" data-i18n="sliderMicGainLabel">Mic Boost (Pre-Amp Gain)</label>
+                <span id="val-mic-gain" class="mono control-val">2.0x</span>
               </div>
-              <input id="slider-threshold" type="range" min="0.20" max="0.75" step="0.05" value="0.45" aria-describedby="hint-threshold">
+              <input id="slider-mic-gain" type="range" min="1.0" max="4.0" step="0.2" value="2.0" aria-describedby="hint-mic-gain">
+              <p id="hint-mic-gain" class="control-hint" data-i18n="sliderMicGainHint">Boosts quiet across-the-room sounds (1.0x–4.0x; default 2.0x / +6 dB).</p>
+            </div>
+
+            <div class="control-group">
+              <div class="control-header">
+                <label for="slider-threshold" data-i18n="sliderThresholdLabel">Detection Sensitivity (Upper Threshold)</label>
+                <span id="val-threshold" class="mono control-val">0.38</span>
+              </div>
+              <input id="slider-threshold" type="range" min="0.20" max="0.75" step="0.02" value="0.38" aria-describedby="hint-threshold">
               <p id="hint-threshold" class="control-hint" data-i18n="sliderThresholdHint">Lower values trigger earlier; hysteresis lower bound tracks automatically.</p>
             </div>
 
@@ -433,7 +441,7 @@
         </div>
       </details>
 
-      <!-- Judge Demo & Test Lab Drawer -->
+      <!-- Test & Calibration Drawer (Genuine YAMNet WASM Inference) -->
       <details id="drawer-demo" class="card drawer">
         <summary class="drawer-summary">
           <span class="drawer-title-group">
@@ -441,41 +449,34 @@
               <path d="M9 3h6"/>
               <path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/>
             </svg>
-            <span class="drawer-title" data-i18n="drawerDemoTitle">Judge Demo &amp; Test Lab</span>
+            <span class="drawer-title" data-i18n="drawerDemoTitle">Test &amp; Calibration</span>
           </span>
           <span class="drawer-right">
-            <span class="drawer-badge mono" data-i18n="drawerDemoBadge">No Mic Needed</span>
+            <span class="drawer-badge mono" data-i18n="drawerDemoBadge">Real YAMNet AI</span>
             <svg class="drawer-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </span>
         </summary>
 
         <div class="drawer-content demo-grid">
           <div class="demo-section">
-            <h3 class="demo-heading" data-i18n="demoSynthHeading">1. Web Audio Synthesizer (Verifies 60fps FFT Spectrogram)</h3>
-            <p class="demo-desc" data-i18n="demoSynthDesc">Generates acoustic test waveforms through speakers and directly into the Analyzer.</p>
+            <h3 class="demo-heading" data-i18n="demoSynthHeading">1. Synthesized Acoustic Signals (Real YAMNet Inference)</h3>
+            <p class="demo-desc" data-i18n="demoSynthDesc">Routes Web Audio test waveforms directly through the live YAMNet WASM model, FFT Spectrogram, and AlertFSM.</p>
             <div class="btn-row">
-              <button id="btn-synth-siren" type="button" class="btn btn-outline" data-i18n="btnSynthSiren">Test Siren Sweep</button>
-              <button id="btn-synth-smoke" type="button" class="btn btn-outline" data-i18n="btnSynthSmoke">Test Smoke Alarm</button>
-              <button id="btn-synth-knock" type="button" class="btn btn-outline" data-i18n="btnSynthKnock">Test Door Knock</button>
-              <button id="btn-synth-stop" type="button" class="btn btn-ghost" hidden data-i18n="btnSynthStop">Stop Tone</button>
+              <button id="btn-synth-smoke" type="button" class="btn btn-danger-outline" data-i18n="btnSynthSmoke">Test Smoke Alarm</button>
+              <button id="btn-synth-siren" type="button" class="btn btn-danger-outline" data-i18n="btnSynthSiren">Test Siren Sweep</button>
+              <button id="btn-synth-knock" type="button" class="btn btn-warn-outline" data-i18n="btnSynthKnock">Test Door Knock</button>
+              <button id="btn-synth-stop" type="button" class="btn btn-ghost" hidden data-i18n="btnSynthStop">Stop Test</button>
             </div>
           </div>
 
           <div class="demo-section">
-            <h3 class="demo-heading" data-i18n="demoFsmHeading">2. FSM Pipeline Simulator (Verifies Hysteresis &amp; Alerts)</h3>
-            <p class="demo-desc" data-i18n="demoFsmDesc">Injects realistic noisy probability sequences into the real AlertFSM engine.</p>
-            <div class="btn-row">
-              <button id="btn-sim-siren" type="button" class="btn btn-danger-outline" data-i18n="btnSimSiren">Simulate Siren (Critical)</button>
-              <button id="btn-sim-baby" type="button" class="btn btn-warn-outline" data-i18n="btnSimBaby">Simulate Baby Cry (Warning)</button>
-              <button id="btn-sim-knock" type="button" class="btn btn-warn-outline" data-i18n="btnSimKnock">Simulate Doorbell (Warning)</button>
-              <button id="btn-sim-spike" type="button" class="btn btn-outline" data-i18n="btnSimSpike">Simulate Glitch Spike (Rejected)</button>
-              <button id="btn-sim-passing-siren" type="button" class="btn btn-warn-outline" data-i18n="btnSimPassingSiren">Simulate Passing Siren (12s)</button>
-              <button id="btn-sim-sustained" type="button" class="btn btn-danger-outline" data-i18n="btnSimSustained">Simulate Sustained Fire Alarm (Fast-Forward)</button>
-              <button id="btn-sim-stop" type="button" class="btn btn-ghost" hidden data-i18n="btnSimStop">Stop Simulation</button>
+            <h3 class="demo-heading" data-i18n="demoFileHeading">2. Test Audio Clip (Real YAMNet Inference)</h3>
+            <p class="demo-desc" data-i18n="demoFileDesc">Upload a recorded baby cry, smoke alarm, or siren audio file to run genuine neural inference locally.</p>
+            <div class="file-test-row">
+              <input id="input-test-audio-file" type="file" accept="audio/*" class="file-input" aria-label="Select test audio file">
+              <button id="btn-test-audio-file" type="button" class="btn btn-outline" data-i18n="btnPlayAudioFile">Play &amp; Classify Clip</button>
             </div>
-            <p id="sim-status-banner" class="sim-status-note mono" hidden data-i18n="simActiveNote">
-              Simulation running — events are tagged [SIMULATED].
-            </p>
+            <p id="test-pipeline-status" class="test-status-note mono" hidden></p>
           </div>
         </div>
       </details>

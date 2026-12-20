@@ -1,26 +1,30 @@
 /**
  * DSP & Audio Acquisition Layer
- * Captures live microphone audio via Web Audio API, drives a 60fps AnalyserNode
- * for FFT spectrogram visualization, and buffers rolling PCM windows (~0.975s+)
- * using AudioWorkletNode (with automatic ScriptProcessorNode fallback).
- *
- * Also includes a Web Audio synthesizer for the Judge Demo & Test Lab.
+ * - Raw acoustic microphone capture (echoCancellation/noiseSuppression/AGC disabled, mono)
+ * - Software Pre-Amp GainNode (1.0x - 4.0x, default 2.0x / +6 dB) before PCM & Analyser
+ * - Full 0.975s rolling ring buffer with 50% overlapping 0.5s sliding hops
+ * - Genuine Web Audio test synthesis & audio file playback routed into the real YAMNet pipeline
  */
 
 export class AudioEngine {
   /**
    * @param {Object} [options]
-   * @param {Function} [options.onPcmChunk] Callback({ pcm: Float32Array, sampleRate: number, rms: number })
+   * @param {number} [options.micGain=2.0] Initial software pre-amp gain (1.0 - 4.0)
+   * @param {Function} [options.onPcmChunk] Callback({ pcm: Float32Array, sampleRate: number, rms: number, source: 'mic'|'test' })
    * @param {Function} [options.onStateChange] Callback({ running: boolean, mode: 'worklet'|'script'|'idle', sampleRate: number })
+   * @param {Function} [options.onSynthStateChange] Callback(activeTestType|null)
    * @param {Function} [options.onError] Callback(Error)
    */
   constructor(options = {}) {
+    this.micGain = Math.min(4.0, Math.max(1.0, options.micGain ?? 2.0));
     this.onPcmChunk = options.onPcmChunk || null;
     this.onStateChange = options.onStateChange || null;
+    this.onSynthStateChange = options.onSynthStateChange || null;
     this.onError = options.onError || null;
 
     this.audioCtx = null;
     this.analyser = null;
+    this.micGainNode = null;
     this.mediaStream = null;
     this.sourceNode = null;
     this.workletNode = null;
@@ -31,13 +35,16 @@ export class AudioEngine {
     this.captureMode = 'idle'; // 'worklet' | 'script' | 'idle'
     this.sampleRate = 48000;
 
-    // Demo synthesizer state
+    // Test & Calibration pipeline (routed through real AnalyserNode + PCM collector -> YAMNet)
     this.synthCtx = null;
     this.synthAnalyser = null;
+    this.synthSilentGain = null;
+    this.synthWorkletNode = null;
+    this.synthScriptNode = null;
+    this.synthWorkletLoaded = false;
     this.synthStopTimer = null;
     this.activeSynthNodes = [];
     this.activeSynthType = null;
-    this.onSynthStateChange = options.onSynthStateChange || null;
 
     // Reusable FFT buffers to avoid GC pressure at 60fps
     this._freqData = null;
@@ -45,36 +52,82 @@ export class AudioEngine {
   }
 
   /**
-   * Ensure an AudioContext + AnalyserNode exists for visualization (used by synth when mic is off).
+   * Adjust live microphone software pre-amp gain (1.0x to 4.0x) without restarting stream.
+   * @param {number} value
    */
-  _ensureSynthContext() {
-    if (this.isRunning && this.audioCtx && this.analyser) {
-      return { ctx: this.audioCtx, analyser: this.analyser };
+  setMicGain(value) {
+    const clamped = Math.min(4.0, Math.max(1.0, Number(value) || 2.0));
+    this.micGain = clamped;
+    if (this.micGainNode && this.audioCtx) {
+      this.micGainNode.gain.setTargetAtTime(clamped, this.audioCtx.currentTime, 0.02);
     }
+  }
+
+  /**
+   * Ensure a test AudioContext + AnalyserNode + PCM tap exists so synthesized tones
+   * and uploaded audio files flow through the real YAMNet classifier and spectrogram.
+   */
+  async _ensureTestPipeline() {
     if (!this.synthCtx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       this.synthCtx = new AudioCtx();
+
       this.synthAnalyser = this.synthCtx.createAnalyser();
       this.synthAnalyser.fftSize = 1024;
       this.synthAnalyser.smoothingTimeConstant = 0.72;
       this.synthAnalyser.minDecibels = -95;
       this.synthAnalyser.maxDecibels = -15;
+
+      this.synthSilentGain = this.synthCtx.createGain();
+      this.synthSilentGain.gain.value = 0;
+      this.synthSilentGain.connect(this.synthCtx.destination);
     }
+
     if (this.synthCtx.state === 'suspended') {
-      this.synthCtx.resume().catch(() => {});
+      await this.synthCtx.resume();
     }
-    return { ctx: this.synthCtx, analyser: this.synthAnalyser };
+
+    if (!this.synthWorkletNode && !this.synthScriptNode) {
+      if (this.synthCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        try {
+          if (!this.synthWorkletLoaded) {
+            await this.synthCtx.audioWorklet.addModule('./js/pcmProcessor.js');
+            this.synthWorkletLoaded = true;
+          }
+          this.synthWorkletNode = new AudioWorkletNode(this.synthCtx, 'pcm-collector-processor');
+          this.synthWorkletNode.port.onmessage = (event) => {
+            if (!this.activeSynthType || !this.onPcmChunk) return;
+            const { pcm, sampleRate, rms } = event.data;
+            this.onPcmChunk({ pcm, sampleRate, rms, source: 'test' });
+          };
+          this.synthWorkletNode.connect(this.synthSilentGain);
+        } catch (err) {
+          console.warn('[AudioEngine] Test AudioWorklet failed, using ScriptProcessorNode:', err);
+          this.synthScriptNode = this._createScriptCollector(this.synthCtx, 'test');
+          this.synthScriptNode.connect(this.synthSilentGain);
+        }
+      } else {
+        this.synthScriptNode = this._createScriptCollector(this.synthCtx, 'test');
+        this.synthScriptNode.connect(this.synthSilentGain);
+      }
+    }
+
+    return {
+      ctx: this.synthCtx,
+      analyser: this.synthAnalyser,
+      collector: this.synthWorkletNode || this.synthScriptNode,
+    };
   }
 
   /**
    * Returns the currently active AnalyserNode + sampleRate for the spectrogram.
    */
   getActiveAnalyser() {
-    if (this.isRunning && this.analyser && this.audioCtx) {
-      return { analyser: this.analyser, sampleRate: this.audioCtx.sampleRate };
-    }
     if (this.activeSynthType && this.synthAnalyser && this.synthCtx) {
       return { analyser: this.synthAnalyser, sampleRate: this.synthCtx.sampleRate };
+    }
+    if (this.isRunning && this.analyser && this.audioCtx) {
+      return { analyser: this.analyser, sampleRate: this.audioCtx.sampleRate };
     }
     return null;
   }
@@ -117,7 +170,7 @@ export class AudioEngine {
   }
 
   /**
-   * Start microphone capture and DSP pipeline.
+   * Start raw acoustic microphone capture and DSP pipeline.
    */
   async start() {
     if (this.isRunning) return;
@@ -129,17 +182,18 @@ export class AudioEngine {
     }
 
     try {
-      // Request raw environmental audio (disable speech-only noise suppression)
+      // Request raw unprocessed mono audio (prevent WebRTC speech DSP from filtering out alarms/sirens)
       try {
         this.mediaStream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: false,
             noiseSuppression: false,
             autoGainControl: false,
+            channelCount: 1,
           },
         });
       } catch {
-        // Fallback if browser rejects specific constraints
+        // Automatic fallback if browser rejects strict audio constraints
         this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
 
@@ -152,6 +206,10 @@ export class AudioEngine {
 
       this.sourceNode = this.audioCtx.createMediaStreamSource(this.mediaStream);
 
+      // Software pre-amp gain node between mic source and both AnalyserNode & PCM collector
+      this.micGainNode = this.audioCtx.createGain();
+      this.micGainNode.gain.setValueAtTime(this.micGain, this.audioCtx.currentTime);
+
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 1024;
       this.analyser.smoothingTimeConstant = 0.72;
@@ -163,7 +221,8 @@ export class AudioEngine {
       this.silentGain.gain.value = 0;
       this.silentGain.connect(this.audioCtx.destination);
 
-      this.sourceNode.connect(this.analyser);
+      this.sourceNode.connect(this.micGainNode);
+      this.micGainNode.connect(this.analyser);
 
       // Prefer AudioWorkletNode; fall back gracefully to ScriptProcessorNode
       if (this.audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
@@ -173,17 +232,23 @@ export class AudioEngine {
           this.workletNode.port.onmessage = (event) => {
             if (!this.isRunning || !this.onPcmChunk) return;
             const { pcm, sampleRate, rms } = event.data;
-            this.onPcmChunk({ pcm, sampleRate, rms });
+            this.onPcmChunk({ pcm, sampleRate, rms, source: 'mic' });
           };
-          this.sourceNode.connect(this.workletNode);
+          this.micGainNode.connect(this.workletNode);
           this.workletNode.connect(this.silentGain);
           this.captureMode = 'worklet';
         } catch (workletErr) {
           console.warn('[AudioEngine] AudioWorklet failed, falling back to ScriptProcessorNode:', workletErr);
-          this._setupScriptProcessorFallback();
+          this.scriptNode = this._createScriptCollector(this.audioCtx, 'mic');
+          this.micGainNode.connect(this.scriptNode);
+          this.scriptNode.connect(this.silentGain);
+          this.captureMode = 'script';
         }
       } else {
-        this._setupScriptProcessorFallback();
+        this.scriptNode = this._createScriptCollector(this.audioCtx, 'mic');
+        this.micGainNode.connect(this.scriptNode);
+        this.scriptNode.connect(this.silentGain);
+        this.captureMode = 'script';
       }
 
       this.isRunning = true;
@@ -201,22 +266,24 @@ export class AudioEngine {
     }
   }
 
-  _setupScriptProcessorFallback() {
-    const sr = this.audioCtx.sampleRate;
-    const windowSize = Math.max(16384, Math.ceil(sr * 0.975));
-    const hopSize = Math.max(8192, Math.floor(sr * 0.48));
+  _createScriptCollector(ctx, sourceTag) {
+    const sr = ctx.sampleRate;
+    const windowSize = Math.ceil(sr * 0.975);
+    const hopSize = Math.floor(sr * 0.5);
     const ring = new Float32Array(windowSize);
     let writeIdx = 0;
     let totalWritten = 0;
     let sinceEmit = 0;
 
-    // 4096 buffer size for reliable fallback across mobile/desktop
-    this.scriptNode = this.audioCtx.createScriptProcessor(4096, 1, 1);
-    this.scriptNode.onaudioprocess = (e) => {
-      if (!this.isRunning || !this.onPcmChunk) return;
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    node.onaudioprocess = (e) => {
+      const active = sourceTag === 'mic' ? this.isRunning : Boolean(this.activeSynthType);
+      if (!active || !this.onPcmChunk) return;
+
       const input = e.inputBuffer.getChannelData(0);
       for (let i = 0; i < input.length; i++) {
-        ring[writeIdx] = input[i];
+        const s = input[i];
+        ring[writeIdx] = s > 1 ? 1 : s < -1 ? -1 : s;
         writeIdx = (writeIdx + 1) % windowSize;
       }
       totalWritten = Math.min(windowSize, totalWritten + input.length);
@@ -238,13 +305,11 @@ export class AudioEngine {
           pcm: pcmChunk,
           sampleRate: sr,
           rms: Math.sqrt(sumSq / pcmChunk.length),
+          source: sourceTag,
         });
       }
     };
-
-    this.sourceNode.connect(this.scriptNode);
-    this.scriptNode.connect(this.silentGain);
-    this.captureMode = 'script';
+    return node;
   }
 
   /**
@@ -263,6 +328,10 @@ export class AudioEngine {
       this.scriptNode.onaudioprocess = null;
       this.scriptNode.disconnect();
       this.scriptNode = null;
+    }
+    if (this.micGainNode) {
+      this.micGainNode.disconnect();
+      this.micGainNode = null;
     }
     if (this.sourceNode) {
       this.sourceNode.disconnect();
@@ -301,7 +370,7 @@ export class AudioEngine {
   }
 
   /**
-   * Stop any currently playing Demo Lab synthesized test tone.
+   * Stop any active Test & Calibration synthesized waveform or audio clip playback.
    */
   stopSynth() {
     if (this.synthStopTimer) {
@@ -329,53 +398,58 @@ export class AudioEngine {
   }
 
   /**
-   * Generate a realistic synthesized acoustic test signal through speakers AND
-   * routed directly into the AnalyserNode so judges can verify the FFT Spectrogram.
+   * Generate a synthesized acoustic test signal routed simultaneously through speakers,
+   * the live FFT AnalyserNode, and the real PCM collector -> YAMNet WASM -> AlertFSM pipeline.
    * @param {'siren'|'smoke'|'knock'} type
    */
-  playSynthTest(type) {
+  async playSynthTest(type) {
     this.stopSynth();
-    const { ctx, analyser } = this._ensureSynthContext();
+    const { ctx, analyser, collector } = await this._ensureTestPipeline();
     const now = ctx.currentTime;
 
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(0.22, now);
-    masterGain.connect(analyser);
-    masterGain.connect(ctx.destination);
-    this.activeSynthNodes.push(masterGain);
+    const speakerGain = ctx.createGain();
+    speakerGain.gain.setValueAtTime(0.22, now);
+    speakerGain.connect(ctx.destination);
 
-    let durationSec = 3.5;
+    // Send full-scale signal to Analyser & YAMNet PCM tap for clean neural perception
+    const analysisBus = ctx.createGain();
+    analysisBus.gain.setValueAtTime(0.85, now);
+    analysisBus.connect(analyser);
+    analysisBus.connect(collector);
+    analysisBus.connect(speakerGain);
+
+    this.activeSynthNodes.push(speakerGain, analysisBus);
+
+    let durationSec = 4.2;
 
     if (type === 'siren') {
-      durationSec = 4.0;
+      durationSec = 4.2;
       const osc = ctx.createOscillator();
       const lfo = ctx.createOscillator();
       const lfoGain = ctx.createGain();
 
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(920, now);
+      osc.frequency.setValueAtTime(860, now);
 
       lfo.type = 'sine';
-      lfo.frequency.setValueAtTime(1.15, now); // Sweep ~1.15 cycles/sec
-      lfoGain.gain.setValueAtTime(360, now);   // 560 Hz <-> 1280 Hz
+      lfo.frequency.setValueAtTime(1.1, now);
+      lfoGain.gain.setValueAtTime(340, now);
 
-      // Low-pass slightly so sawtooth harmonics aren't harsh on speakers
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
       filter.frequency.setValueAtTime(3200, now);
 
-      // Envelope fade-in and fade-out
       const env = ctx.createGain();
       env.gain.setValueAtTime(0.001, now);
-      env.gain.exponentialRampToValueAtTime(0.85, now + 0.12);
-      env.gain.setValueAtTime(0.85, now + durationSec - 0.25);
+      env.gain.exponentialRampToValueAtTime(0.8, now + 0.1);
+      env.gain.setValueAtTime(0.8, now + durationSec - 0.2);
       env.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
 
       lfo.connect(lfoGain);
       lfoGain.connect(osc.frequency);
       osc.connect(filter);
       filter.connect(env);
-      env.connect(masterGain);
+      env.connect(analysisBus);
 
       osc.start(now);
       lfo.start(now);
@@ -384,10 +458,10 @@ export class AudioEngine {
 
       this.activeSynthNodes.push(osc, lfo, lfoGain, filter, env);
     } else if (type === 'smoke') {
-      // Temporal-3 (T3) residential smoke alarm (~3.1 kHz + harmonic)
-      durationSec = 3.8;
-      const pulseStarts = [0.05, 0.70, 1.35, 2.25, 2.90];
-      const pulseLen = 0.42;
+      // Temporal-3 residential smoke alarm (~3.1 kHz + 6.2 kHz chirp pulses)
+      durationSec = 4.2;
+      const pulseStarts = [0.05, 0.70, 1.35, 2.25, 2.90, 3.55];
+      const pulseLen = 0.44;
 
       for (const offset of pulseStarts) {
         const t0 = now + offset;
@@ -407,7 +481,7 @@ export class AudioEngine {
 
         osc1.connect(env);
         osc2.connect(env);
-        env.connect(masterGain);
+        env.connect(analysisBus);
 
         osc1.start(t0);
         osc2.start(t0);
@@ -417,9 +491,9 @@ export class AudioEngine {
         this.activeSynthNodes.push(osc1, osc2, env);
       }
     } else if (type === 'knock') {
-      // 4 crisp door-knock impulses
-      durationSec = 1.6;
-      const knockTimes = [0.05, 0.34, 0.63, 0.92];
+      // Repeated wood-door knock train (3.2s) spanning multiple overlapping 0.975s windows
+      durationSec = 3.2;
+      const knockTimes = [0.05, 0.36, 0.68, 1.15, 1.46, 1.78, 2.25, 2.56, 2.88];
 
       for (const offset of knockTimes) {
         const t0 = now + offset;
@@ -435,11 +509,10 @@ export class AudioEngine {
         env.gain.exponentialRampToValueAtTime(0.001, t0 + 0.16);
 
         osc.connect(env);
-        env.connect(masterGain);
+        env.connect(analysisBus);
         osc.start(t0);
         osc.stop(t0 + 0.18);
 
-        // Short broadband wood transient
         const noiseLen = Math.floor(ctx.sampleRate * 0.045);
         const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
         const data = noiseBuf.getChannelData(0);
@@ -457,7 +530,7 @@ export class AudioEngine {
 
         noiseSrc.connect(bp);
         bp.connect(noiseGain);
-        noiseGain.connect(masterGain);
+        noiseGain.connect(analysisBus);
         noiseSrc.start(t0);
 
         this.activeSynthNodes.push(osc, env, noiseSrc, bp, noiseGain);
@@ -471,6 +544,49 @@ export class AudioEngine {
 
     this.synthStopTimer = setTimeout(() => {
       this.stopSynth();
-    }, durationSec * 1000 + 120);
+    }, durationSec * 1000 + 150);
+  }
+
+  /**
+   * Play and analyze a user-uploaded audio clip through the real AnalyserNode + YAMNet WASM + AlertFSM pipeline.
+   * @param {File} file
+   */
+  async playAudioFileTest(file) {
+    if (!file) return;
+    this.stopSynth();
+
+    const { ctx, analyser, collector } = await this._ensureTestPipeline();
+    const arrayBuffer = await file.arrayBuffer();
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuffer;
+
+    const speakerGain = ctx.createGain();
+    speakerGain.gain.setValueAtTime(0.75, ctx.currentTime);
+    speakerGain.connect(ctx.destination);
+
+    src.connect(analyser);
+    src.connect(collector);
+    src.connect(speakerGain);
+
+    this.activeSynthNodes.push(src, speakerGain);
+    this.activeSynthType = 'file';
+    if (this.onSynthStateChange) {
+      this.onSynthStateChange('file');
+    }
+
+    src.onended = () => {
+      if (this.activeSynthType === 'file') {
+        this.stopSynth();
+      }
+    };
+
+    src.start();
+    // Cap playback timer fallback to buffer duration + 200ms
+    const durMs = Math.max(1500, Math.ceil(audioBuffer.duration * 1000) + 200);
+    this.synthStopTimer = setTimeout(() => {
+      this.stopSynth();
+    }, durMs);
   }
 }

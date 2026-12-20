@@ -1,15 +1,14 @@
 /**
  * AudioWorkletProcessor for low-latency, zero-retention rolling PCM capture.
- * Buffers ~0.975s (at least 16384 samples) in volatile RAM and posts a snapshot
- * every ~0.5s hop so YAMNet receives complete audio windows without saving anything.
+ * Dynamically sizes the ring buffer to exactly 0.975s at the AudioContext sample rate
+ * (e.g. 46,800 samples at 48 kHz) and emits 50% overlapping 0.5s sliding hops for YAMNet.
  */
 
 class PcmCollectorProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    // Ensure at least 16384 samples AND >= 0.975s at the hardware sample rate
-    this.windowSize = Math.max(16384, Math.ceil(sampleRate * 0.975));
-    this.hopSize = Math.max(8192, Math.floor(sampleRate * 0.48));
+    this.windowSize = Math.ceil(sampleRate * 0.975);
+    this.hopSize = Math.floor(sampleRate * 0.5);
     this.ringBuffer = new Float32Array(this.windowSize);
     this.writeIndex = 0;
     this.totalWritten = 0;
@@ -29,7 +28,9 @@ class PcmCollectorProcessor extends AudioWorkletProcessor {
 
     const len = channel.length;
     for (let i = 0; i < len; i++) {
-      this.ringBuffer[this.writeIndex] = channel[i];
+      // Soft-clamp boosted pre-amp samples to [-1.0, 1.0] for TFLite safety
+      const s = channel[i];
+      this.ringBuffer[this.writeIndex] = s > 1 ? 1 : s < -1 ? -1 : s;
       this.writeIndex = (this.writeIndex + 1) % this.windowSize;
     }
 
