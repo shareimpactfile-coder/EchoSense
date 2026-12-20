@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -20,60 +20,57 @@
   <!-- Centralized assertive screen-reader live region for confirmed alerts only -->
   <div id="alert-live-region" class="visually-hidden" aria-live="assertive" aria-atomic="true"></div>
 
+  <!-- Ultra-Clean Single-Row Desktop / 2-Element Mobile Header -->
   <header class="top-bar">
-    <div class="brand-status-group">
+    <div class="header-left">
       <div class="brand-group">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9"/>
-            <circle cx="12" cy="12" r="5"/>
-            <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
-            <path d="M12 12 18.36 5.64"/>
+            <circle cx="12" cy="12" r="4.5"/>
+            <circle cx="12" cy="12" r="1.4" fill="currentColor"/>
+            <path d="M12 12 18 6"/>
           </svg>
         </div>
-        <div class="brand-text">
-          <h1 class="brand-title" data-i18n="appTitle">EchoSense</h1>
-          <p class="brand-subtitle" data-i18n="appSubtitle">Offline Edge-AI Acoustic Alert Radar</p>
-        </div>
+        <h1 class="brand-title" data-i18n="appTitle">EchoSense</h1>
       </div>
 
-      <div class="status-pill-group">
-        <span id="status-pill" class="pill pill-status" data-status="loading">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="status-pill-text">Loading WASM • Local 0B Cloud</span>
-        </span>
-        <button id="btn-retry-model" type="button" class="btn btn-sm btn-outline btn-pill" hidden data-i18n="btnRetryModel">Retry Model</button>
-      </div>
+      <span id="status-pill" class="pill pill-status" data-status="loading">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-pill-text">Loading AI • 0B Cloud</span>
+      </span>
+
+      <button id="btn-retry-model" type="button" class="btn btn-xs btn-outline btn-pill" hidden data-i18n="btnRetryModel">Retry</button>
     </div>
 
-    <div class="action-pills-group">
+    <div class="header-right">
       <button id="btn-night-guard" type="button" class="btn btn-sm btn-pill btn-night" aria-pressed="false">
-        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
         </svg>
-        <span data-i18n="btnNightGuard">Night Guard Mode</span>
+        <span data-i18n="btnNightGuard">Night Guard</span>
       </button>
 
       <button id="installAppBtn" type="button" class="btn btn-sm btn-pill btn-install">
-        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
           <polyline points="7 10 12 15 17 10"/>
           <line x1="12" y1="15" x2="12" y2="3"/>
         </svg>
-        <span data-i18n="btnInstallApp">Install App</span>
+        <span data-i18n="btnInstallApp">Install</span>
       </button>
 
       <button id="btn-lang-toggle" type="button" class="btn btn-sm btn-pill btn-ghost" aria-label="Switch language to Burmese">
         <span data-i18n="langToggleLabel">မြန်မာ</span>
       </button>
 
-      <button id="btn-rai-open" type="button" class="btn btn-sm btn-pill btn-ghost">
+      <button id="btn-rai-open" type="button" class="btn btn-sm btn-pill btn-ghost" aria-label="Responsible AI & Privacy Info">
         <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="10"/>
           <path d="M12 16v-4"/>
           <path d="M12 8h.01"/>
         </svg>
-        <span data-i18n="btnResponsibleAi">Responsible AI</span>
+        <span class="hide-xs" data-i18n="btnResponsibleAi">Safety Info</span>
       </button>
     </div>
   </header>
@@ -86,173 +83,277 @@
       <button id="installBannerCloseBtn" type="button" class="btn btn-xs btn-ghost" data-i18n="btnDismissNotice">Dismiss</button>
     </div>
 
-    <!-- Hero Alert Panel -->
-    <section id="hero-panel" class="card hero-panel" data-tier="IDLE" data-state="IDLE" aria-label="Active Sound Alert Status">
-      <div class="hero-top-row">
-        <div class="hero-fsm-track" aria-label="Finite State Machine Pipeline">
-          <span id="fsm-state-badge" class="fsm-badge mono" data-state="IDLE">IDLE</span>
-          <ol class="fsm-steps" aria-hidden="true">
-            <li data-step="IDLE" class="is-current">IDLE</li>
-            <li data-step="VERIFYING">VERIFYING</li>
-            <li data-step="ALERT_ACTIVE">ALERT_ACTIVE</li>
-            <li data-step="COOLDOWN">COOLDOWN</li>
-          </ol>
-        </div>
+    <!-- Balanced 2-Column Desktop / Above-the-Fold Mobile Grid -->
+    <div class="bento-grid">
+      <!-- LEFT COLUMN (Desktop) / TOP SECTION (Mobile): Hero Radar + Spectrogram -->
+      <div class="col-primary">
+        <!-- Modern Radar Sonar Hero Card -->
+        <section id="hero-panel" class="card hero-panel" data-tier="IDLE" data-state="IDLE" data-monitoring="false" aria-label="Active Sound Alert Status">
+          <div class="hero-meta-bar">
+            <ol class="fsm-dots" aria-label="Finite State Machine Pipeline">
+              <li data-step="IDLE" class="is-current"><span class="dot" aria-hidden="true"></span><span>IDLE</span></li>
+              <li data-step="VERIFYING"><span class="dot" aria-hidden="true"></span><span>VERIFYING</span></li>
+              <li data-step="ALERT_ACTIVE"><span class="dot" aria-hidden="true"></span><span>ALERT</span></li>
+              <li data-step="COOLDOWN"><span class="dot" aria-hidden="true"></span><span>COOLDOWN</span></li>
+            </ol>
 
-        <div class="hero-primary-actions">
-          <span id="mic-status-badge" class="mic-badge mono" data-active="false" data-i18n="micStandby">Mic Standby</span>
-          <button id="btn-mic-toggle" type="button" class="btn btn-primary btn-radar-cta">
-            <svg id="mic-btn-icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-              <line x1="12" y1="19" x2="12" y2="22"/>
-            </svg>
-            <span id="btn-mic-label" data-i18n="btnStartMic">Start Radar</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="hero-body">
-        <div id="hero-icon" class="hero-icon" aria-hidden="true">
-          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"/>
-            <circle cx="12" cy="12" r="5"/>
-            <circle cx="12" cy="12" r="1.5"/>
-            <path d="M12 12 18.36 5.64"/>
-          </svg>
-        </div>
-
-        <div class="hero-info">
-          <div class="hero-title-row">
-            <span id="hero-tier-badge" class="tier-pill mono" hidden>CRITICAL</span>
-            <h2 id="hero-sound-name" class="hero-title" data-i18n="heroIdleTitle">Monitoring Environment</h2>
-            <span id="hero-sim-badge" class="sim-badge mono" hidden data-i18n="simulatedTag">[SIMULATED]</span>
+            <label class="flash-switch" for="toggle-safe-flash" title="Gentle visual pulse (off by default for photosensitivity)">
+              <input id="toggle-safe-flash" type="checkbox">
+              <span data-i18n="safeFlashLabel">Safe Flash</span>
+            </label>
           </div>
-          <p id="hero-subtext" class="hero-subtext" data-i18n="heroStandbySub">
-            Press "Start Radar" for live mic detection, or open the Judge Demo Lab below.
-          </p>
-        </div>
 
-        <div class="hero-confidence">
-          <div class="confidence-meta">
-            <label for="hero-confidence-bar" data-i18n="confidenceLabel">Smoothed Confidence</label>
-            <span id="hero-confidence-val" class="mono confidence-number">0%</span>
-          </div>
-          <progress id="hero-confidence-bar" class="confidence-progress" max="100" value="0">0%</progress>
-          <div class="confidence-sub mono">
-            <span data-i18n="rawScoreLabel">Raw Frame</span>: <span id="hero-raw-val">0%</span>
-          </div>
-        </div>
-      </div>
-
-      <div id="hero-escalation-bar" class="escalation-bar" hidden>
-        <div class="escalation-meta">
-          <span id="escalation-stage-badge" class="escalation-badge mono">STAGE 1 • LOCAL_ALERT</span>
-          <span id="escalation-sustained-text" class="mono">Sustained: 0s</span>
-        </div>
-        <div id="escalation-countdown-text" class="escalation-countdown mono"></div>
-      </div>
-
-      <div id="mic-error-banner" class="inline-alert" role="alert" hidden></div>
-
-      <div class="hero-footer">
-        <label class="toggle-control" for="toggle-safe-flash">
-          <input id="toggle-safe-flash" type="checkbox">
-          <span class="toggle-text">
-            <strong data-i18n="safeFlashLabel">Safe Flash</strong>
-            <small data-i18n="safeFlashHint">Gentle visual pulse (off by default for photosensitivity)</small>
-          </span>
-        </label>
-
-        <button id="btn-acknowledge" type="button" class="btn btn-ack" hidden data-i18n="btnAcknowledge">
-          I'm Safe / Acknowledge
-        </button>
-      </div>
-    </section>
-
-    <!-- Primary Grid: Spectrogram + Telemetry -->
-    <div class="workspace-grid">
-      <!-- Live Signal Visualization -->
-      <section class="card panel-spectrogram" aria-labelledby="heading-spec">
-        <div class="panel-header">
-          <div>
-            <h2 id="heading-spec" class="panel-title" data-i18n="specTitle">Live FFT Spectrogram</h2>
-            <p class="panel-subtitle mono" data-i18n="specSubtitle">0 Hz – 8 kHz Real-Time Waterfall</p>
-          </div>
-          <div class="rms-meter">
-            <span class="rms-label" data-i18n="rmsLabel">Input Level</span>
-            <div class="rms-bar-wrap" aria-hidden="true">
-              <div id="rms-meter-fill" class="rms-bar-fill"></div>
+          <div class="hero-center">
+            <div class="sonar-stage" aria-hidden="true">
+              <span class="sonar-ring ring-3"></span>
+              <span class="sonar-ring ring-2"></span>
+              <span class="sonar-ring ring-1"></span>
+              <div id="hero-icon" class="hero-sonar-core">
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9"/>
+                  <circle cx="12" cy="12" r="5"/>
+                  <circle cx="12" cy="12" r="1.5"/>
+                  <path d="M12 12 18.36 5.64"/>
+                </svg>
+              </div>
             </div>
-            <span id="rms-db-value" class="mono rms-db">-90 dB</span>
-          </div>
-        </div>
 
-        <div class="spectrogram-stage">
-          <div class="freq-axis mono" aria-hidden="true">
-            <span>8 kHz</span>
-            <span>6 kHz</span>
-            <span>4 kHz</span>
-            <span>2 kHz</span>
-            <span>0 Hz</span>
+            <div class="hero-copy">
+              <div class="hero-title-row">
+                <span id="hero-tier-badge" class="tier-pill mono" hidden>CRITICAL</span>
+                <span id="hero-sim-badge" class="sim-badge mono" hidden data-i18n="simulatedTag">[SIMULATED]</span>
+              </div>
+              <h2 id="hero-sound-name" class="hero-title" data-i18n="heroStandbyTitle">Ready to Listen</h2>
+              <p id="hero-subtext" class="hero-subtext" data-i18n="heroStandbySub">
+                Press "Start Radar" for live mic detection, or open the Judge Demo Lab below.
+              </p>
+            </div>
           </div>
-          <canvas id="spectrogram-canvas" class="spectrogram-canvas" aria-label="Real-time FFT audio spectrogram from 0 Hz to 8 kHz"></canvas>
-        </div>
 
-        <div class="spectrogram-legend mono">
-          <span data-i18n="legendLow">Silence</span>
-          <div class="legend-gradient" aria-hidden="true"></div>
-          <span data-i18n="legendPeak">Peak</span>
-        </div>
-      </section>
+          <div class="hero-confidence-row">
+            <div class="confidence-track">
+              <div class="confidence-meta">
+                <label for="hero-confidence-bar" data-i18n="confidenceLabel">Confidence</label>
+                <span class="mono confidence-nums">
+                  <strong id="hero-confidence-val">0%</strong>
+                  <span class="raw-muted">(<span data-i18n="rawScoreLabel">Raw</span>: <span id="hero-raw-val">0%</span>)</span>
+                </span>
+              </div>
+              <progress id="hero-confidence-bar" class="confidence-progress" max="100" value="0">0%</progress>
+            </div>
+            <span id="mic-status-badge" class="mic-badge mono" data-active="false" data-i18n="micStandby">Mic Standby</span>
+          </div>
 
-      <!-- Telemetry & Live Predictions -->
-      <section class="card panel-telemetry" aria-labelledby="heading-telemetry">
-        <div class="panel-header">
-          <h2 id="heading-telemetry" class="panel-title" data-i18n="telemetryTitle">Edge AI Telemetry &amp; Predictions</h2>
-        </div>
+          <div id="hero-escalation-bar" class="escalation-bar" hidden>
+            <div class="escalation-meta">
+              <span id="escalation-stage-badge" class="escalation-badge mono">STAGE 1 • LOCAL_ALERT</span>
+              <span id="escalation-sustained-text" class="mono">Sustained: 0s</span>
+            </div>
+            <div id="escalation-countdown-text" class="escalation-countdown mono"></div>
+          </div>
 
-        <div class="metrics-row">
-          <div class="metric-tile">
-            <span class="metric-label" data-i18n="latencyLabel">Inference Latency</span>
-            <span id="metric-latency" class="metric-value mono">-- ms</span>
-          </div>
-          <div class="metric-tile">
-            <span class="metric-label" data-i18n="sampleRateLabel">Sample Rate</span>
-            <span id="metric-samplerate" class="metric-value mono">-- Hz</span>
-          </div>
-          <div class="metric-tile">
-            <span class="metric-label" data-i18n="dspModeLabel">DSP Pipeline</span>
-            <span id="metric-dsp" class="metric-value mono">Standby</span>
-          </div>
-        </div>
+          <div id="mic-error-banner" class="inline-alert" role="alert" hidden></div>
 
-        <div class="subpanel">
-          <h3 class="subpanel-title" data-i18n="top5Title">Top-5 Raw YAMNet Classes</h3>
-          <div id="top5-list" class="predictions-list">
-            <p class="empty-note" data-i18n="top5Empty">Start Radar or run FSM Simulator to inspect raw neural probabilities.</p>
-          </div>
-        </div>
+          <div class="hero-actions">
+            <button id="btn-mic-toggle" type="button" class="btn btn-primary btn-radar-cta">
+              <svg id="mic-btn-icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                <line x1="12" y1="19" x2="12" y2="22"/>
+              </svg>
+              <span id="btn-mic-label" data-i18n="btnStartMic">Start Radar</span>
+            </button>
 
-        <div class="subpanel history-subpanel">
-          <div class="subpanel-header">
-            <h3 class="subpanel-title" data-i18n="historyTitle">Alert Event Log</h3>
-            <button id="btn-clear-history" type="button" class="btn btn-xs btn-ghost" data-i18n="btnClearHistory">Clear Log</button>
+            <button id="btn-acknowledge" type="button" class="btn btn-ack" hidden data-i18n="btnAcknowledge">
+              I'm Safe / Acknowledge
+            </button>
           </div>
-          <ul id="history-list" class="history-list">
-            <li class="empty-note" data-i18n="historyEmpty">No alerts triggered yet.</li>
-          </ul>
-        </div>
-      </section>
+        </section>
+
+        <!-- Live Audio Spectrogram (0 Hz - 8 kHz) -->
+        <section class="card panel-spectrogram" aria-labelledby="heading-spec">
+          <div class="panel-header">
+            <div>
+              <h2 id="heading-spec" class="panel-title" data-i18n="specTitle">Live Audio Spectrogram</h2>
+              <p class="panel-subtitle mono" data-i18n="specSubtitle">0 Hz – 8 kHz Waterfall</p>
+            </div>
+            <div class="rms-meter">
+              <span class="rms-label" data-i18n="rmsLabel">Level</span>
+              <div class="rms-bar-wrap" aria-hidden="true">
+                <div id="rms-meter-fill" class="rms-bar-fill"></div>
+              </div>
+              <span id="rms-db-value" class="mono rms-db">-90 dB</span>
+            </div>
+          </div>
+
+          <div class="spectrogram-stage">
+            <div class="freq-axis mono" aria-hidden="true">
+              <span>8k</span>
+              <span>6k</span>
+              <span>4k</span>
+              <span>2k</span>
+              <span>0</span>
+            </div>
+            <canvas id="spectrogram-canvas" class="spectrogram-canvas" aria-label="Real-time FFT audio spectrogram from 0 Hz to 8 kHz"></canvas>
+          </div>
+
+          <div class="spectrogram-legend mono">
+            <span data-i18n="legendLow">Silence</span>
+            <div class="legend-gradient" aria-hidden="true"></div>
+            <span data-i18n="legendPeak">Peak</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT COLUMN (Desktop) / MIDDLE SECTION (Mobile): Sound Tiers + Telemetry & Log -->
+      <div class="col-secondary">
+        <!-- Monitored Sound Tiers Grid (3 Compact Visual Cards) -->
+        <section class="tiers-showcase" aria-label="Monitored Sound Tiers">
+          <article id="tier-card-CRITICAL" class="tier-card" data-tier="CRITICAL" data-detected="false">
+            <div class="tier-card-head">
+              <span class="tier-dot" aria-hidden="true"></span>
+              <h2 class="tier-card-title mono" data-i18n="tierCritical">CRITICAL</h2>
+            </div>
+            <p class="tier-card-examples" data-i18n="tierCriticalShort">Fire Alarm, Sirens, Breaking Glass</p>
+          </article>
+
+          <article id="tier-card-WARNING" class="tier-card" data-tier="WARNING" data-detected="false">
+            <div class="tier-card-head">
+              <span class="tier-dot" aria-hidden="true"></span>
+              <h2 class="tier-card-title mono" data-i18n="tierWarning">WARNING</h2>
+            </div>
+            <p class="tier-card-examples" data-i18n="tierWarningShort">Baby Cry, Door Knock, Car Horn</p>
+          </article>
+
+          <article id="tier-card-INFO" class="tier-card" data-tier="INFO" data-detected="false">
+            <div class="tier-card-head">
+              <span class="tier-dot" aria-hidden="true"></span>
+              <h2 class="tier-card-title mono" data-i18n="tierInfo">INFO</h2>
+            </div>
+            <p class="tier-card-examples" data-i18n="tierInfoShort">Doorbells, Ringtone, Timers</p>
+          </article>
+        </section>
+
+        <!-- Compact Live Telemetry & Event Log Card -->
+        <section class="card panel-telemetry" aria-labelledby="heading-telemetry">
+          <div class="panel-header">
+            <h2 id="heading-telemetry" class="panel-title" data-i18n="telemetryTitle">Live Telemetry &amp; Log</h2>
+            <span id="metric-dsp" class="dsp-chip mono">Standby</span>
+          </div>
+
+          <div class="metrics-row">
+            <div class="metric-tile">
+              <span class="metric-label" data-i18n="latencyLabel">Latency</span>
+              <span id="metric-latency" class="metric-value mono">-- ms</span>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label" data-i18n="sampleRateLabel">Sample Rate</span>
+              <span id="metric-samplerate" class="metric-value mono">-- Hz</span>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label" data-i18n="fsmStateLabel">FSM State</span>
+              <span id="fsm-state-badge" class="fsm-badge mono" data-state="IDLE">IDLE</span>
+            </div>
+          </div>
+
+          <div class="subpanel">
+            <h3 class="subpanel-title" data-i18n="top3Title">Top-3 Live YAMNet Classes</h3>
+            <div id="top5-list" class="predictions-list">
+              <p class="empty-note" data-i18n="top5Empty">Start Radar or run FSM Simulator to inspect raw neural probabilities.</p>
+            </div>
+          </div>
+
+          <div class="subpanel history-subpanel">
+            <div class="subpanel-header">
+              <h3 class="subpanel-title" data-i18n="historyTitle">Alert Event Log</h3>
+              <button id="btn-clear-history" type="button" class="btn btn-xs btn-ghost" data-i18n="btnClearHistory">Clear Log</button>
+            </div>
+            <ul id="history-list" class="history-list">
+              <li class="empty-note" data-i18n="historyEmpty">No alerts triggered yet.</li>
+            </ul>
+          </div>
+        </section>
+      </div>
     </div>
 
-    <!-- Collapsible Drawers -->
+    <!-- Bottom Collapsible Drawers (Closed by Default) -->
     <div class="drawers-stack">
-      <!-- DSP & FSM Tuning Drawer -->
+      <!-- Trusted Contact & Escalation Drawer -->
+      <details id="drawer-escalation" class="card drawer">
+        <summary class="drawer-summary">
+          <span class="drawer-title-group">
+            <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            <span class="drawer-title" data-i18n="drawerEscalationTitle">Trusted Contact &amp; Escalation</span>
+          </span>
+          <span class="drawer-right">
+            <span class="drawer-badge mono" data-i18n="drawerEscalationBadge">Stage 2 → 3</span>
+            <svg class="drawer-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </span>
+        </summary>
+
+        <div class="drawer-content escalation-grid">
+          <div class="escalation-col">
+            <div class="control-group">
+              <label for="select-sustained-threshold" data-i18n="sustainedThresholdLabel">Escalation Delay Threshold (Stage 2 → 3)</label>
+              <select id="select-sustained-threshold" class="select-input">
+                <option value="30000" data-i18n="dur30s">30 seconds (Test mode)</option>
+                <option value="60000" selected data-i18n="dur60s">1 minute (Recommended)</option>
+                <option value="180000" data-i18n="dur180s">3 minutes</option>
+                <option value="300000" data-i18n="dur300s">5 minutes</option>
+              </select>
+              <p class="control-hint" data-i18n="sustainedThresholdHint">Ignores passing sirens (&lt;25s); escalates stationary indoor alarms if unacknowledged.</p>
+            </div>
+
+            <div class="control-group" hidden aria-hidden="true">
+              <label for="select-escalation-delay" data-i18n="escalationDelayLabel">Escalation Delay</label>
+              <select id="select-escalation-delay" class="select-input" tabindex="-1">
+                <option value="30000">30s</option>
+                <option value="60000" selected>1m</option>
+                <option value="180000">3m</option>
+                <option value="300000">5m</option>
+              </select>
+            </div>
+
+            <p class="privacy-note-box mono" data-i18n="escalationPrivacyNote">
+              Privacy: Only lightweight JSON/text alert metadata is sent at Stage 3. Raw audio never leaves this device (0 B sent).
+            </p>
+          </div>
+
+          <div class="escalation-col">
+            <div class="control-group">
+              <label for="input-webhook-url" data-i18n="webhookUrlLabel">Custom Webhook URL (Home Assistant / n8n / IFTTT)</label>
+              <input id="input-webhook-url" type="url" class="text-input" placeholder="https://example.com/webhook" autocomplete="off">
+            </div>
+
+            <div class="tg-row">
+              <div class="control-group">
+                <label for="input-tg-token" data-i18n="tgTokenLabel">Telegram Bot Token (Optional)</label>
+                <input id="input-tg-token" type="password" class="text-input" placeholder="123456:ABC-DEF..." autocomplete="off">
+              </div>
+              <div class="control-group">
+                <label for="input-tg-chatid" data-i18n="tgChatIdLabel">Telegram Chat ID</label>
+                <input id="input-tg-chatid" type="text" class="text-input" placeholder="-100123456789" autocomplete="off">
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button id="btn-test-dispatch" type="button" class="btn btn-outline" data-i18n="btnTestDispatch">Test Escalation</button>
+              <button id="btn-clear-escalation" type="button" class="btn btn-ghost" data-i18n="btnClearEscalation">Clear Credentials</button>
+            </div>
+
+            <p id="dispatch-status-msg" class="dispatch-status mono" hidden></p>
+          </div>
+        </div>
+      </details>
+
+      <!-- DSP / FSM Tuning Drawer -->
       <details id="drawer-tuning" class="card drawer">
         <summary class="drawer-summary">
           <span class="drawer-title-group">
-            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="4" y1="21" x2="4" y2="14"/>
               <line x1="4" y1="10" x2="4" y2="3"/>
               <line x1="12" y1="21" x2="12" y2="12"/>
@@ -263,7 +364,7 @@
               <line x1="9" y1="8" x2="15" y2="8"/>
               <line x1="17" y1="16" x2="23" y2="16"/>
             </svg>
-            <span class="drawer-title" data-i18n="drawerTuningTitle">DSP &amp; FSM Tuning</span>
+            <span class="drawer-title" data-i18n="drawerTuningTitle">DSP / FSM Tuning</span>
           </span>
           <span class="drawer-right">
             <span class="drawer-badge mono" data-i18n="drawerTuningBadge">Schmitt Hysteresis</span>
@@ -332,82 +433,11 @@
         </div>
       </details>
 
-      <!-- Trusted Contact & Smart-Home Escalation Drawer -->
-      <details id="drawer-escalation" class="card drawer">
-        <summary class="drawer-summary">
-          <span class="drawer-title-group">
-            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
-              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-            </svg>
-            <span class="drawer-title" data-i18n="drawerEscalationTitle">Trusted Contact &amp; Home Alarm Escalation</span>
-          </span>
-          <span class="drawer-right">
-            <span class="drawer-badge mono" data-i18n="drawerEscalationBadge">Stage 2 → 3</span>
-            <svg class="drawer-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-          </span>
-        </summary>
-
-        <div class="drawer-content escalation-grid">
-          <div class="escalation-col">
-            <div class="control-group">
-              <label for="select-sustained-threshold" data-i18n="sustainedThresholdLabel">Escalation Delay Threshold (Stage 2 → 3)</label>
-              <select id="select-sustained-threshold" class="select-input">
-                <option value="30000" data-i18n="dur30s">30 seconds (Test mode)</option>
-                <option value="60000" selected data-i18n="dur60s">1 minute (Recommended)</option>
-                <option value="180000" data-i18n="dur180s">3 minutes</option>
-                <option value="300000" data-i18n="dur300s">5 minutes</option>
-              </select>
-              <p class="control-hint" data-i18n="sustainedThresholdHint">Ignores passing sirens (&lt;25s); escalates stationary indoor alarms if unacknowledged.</p>
-            </div>
-
-            <div class="control-group" hidden aria-hidden="true">
-              <label for="select-escalation-delay" data-i18n="escalationDelayLabel">Escalation Delay</label>
-              <select id="select-escalation-delay" class="select-input" tabindex="-1">
-                <option value="30000">30s</option>
-                <option value="60000" selected>1m</option>
-                <option value="180000">3m</option>
-                <option value="300000">5m</option>
-              </select>
-            </div>
-
-            <p class="privacy-note-box mono" data-i18n="escalationPrivacyNote">
-              Privacy: Only lightweight JSON/text alert metadata is sent at Stage 3. Raw audio never leaves this device (0 B sent).
-            </p>
-          </div>
-
-          <div class="escalation-col">
-            <div class="control-group">
-              <label for="input-webhook-url" data-i18n="webhookUrlLabel">Custom Webhook URL (Home Assistant / ntfy / IFTTT)</label>
-              <input id="input-webhook-url" type="url" class="text-input" placeholder="https://example.com/webhook" autocomplete="off">
-            </div>
-
-            <div class="tg-row">
-              <div class="control-group">
-                <label for="input-tg-token" data-i18n="tgTokenLabel">Telegram Bot Token (Optional)</label>
-                <input id="input-tg-token" type="password" class="text-input" placeholder="123456:ABC-DEF..." autocomplete="off">
-              </div>
-              <div class="control-group">
-                <label for="input-tg-chatid" data-i18n="tgChatIdLabel">Telegram Chat ID</label>
-                <input id="input-tg-chatid" type="text" class="text-input" placeholder="-100123456789" autocomplete="off">
-              </div>
-            </div>
-
-            <div class="btn-row">
-              <button id="btn-test-dispatch" type="button" class="btn btn-outline" data-i18n="btnTestDispatch">Test Escalation</button>
-              <button id="btn-clear-escalation" type="button" class="btn btn-ghost" data-i18n="btnClearEscalation">Clear Credentials</button>
-            </div>
-
-            <p id="dispatch-status-msg" class="dispatch-status mono" hidden></p>
-          </div>
-        </div>
-      </details>
-
       <!-- Judge Demo & Test Lab Drawer -->
       <details id="drawer-demo" class="card drawer">
         <summary class="drawer-summary">
           <span class="drawer-title-group">
-            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 3h6"/>
               <path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/>
             </svg>

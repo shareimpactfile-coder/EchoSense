@@ -32,7 +32,12 @@ const dom = {
 
   heroPanel: document.getElementById('hero-panel'),
   fsmStateBadge: document.getElementById('fsm-state-badge'),
-  fsmStepItems: Array.from(document.querySelectorAll('.fsm-steps li')),
+  fsmStepItems: Array.from(document.querySelectorAll('.fsm-dots li')),
+  tierCards: {
+    CRITICAL: document.getElementById('tier-card-CRITICAL'),
+    WARNING: document.getElementById('tier-card-WARNING'),
+    INFO: document.getElementById('tier-card-INFO'),
+  },
   micStatusBadge: document.getElementById('mic-status-badge'),
   btnMicToggle: document.getElementById('btn-mic-toggle'),
   btnMicLabel: document.getElementById('btn-mic-label'),
@@ -350,10 +355,26 @@ function renderFsmSnapshot(snapshot) {
   renderEscalationBar(primary);
   renderNightSustainedStatus(primary);
 
+  // Highlight matching Sound Tier card dynamically when verifying or active
+  for (const [id, card] of Object.entries(dom.tierCards)) {
+    if (!card) continue;
+    const ch = snapshot.channels?.[id];
+    const isHit = Boolean(
+      ch &&
+        (ch.state === FSM_STATES.VERIFYING ||
+          ch.state === FSM_STATES.ALERT_ACTIVE ||
+          ch.escalationStage === ESCALATION_STAGES.SUSTAINED_VERIFYING ||
+          ch.escalationStage === ESCALATION_STAGES.ESCALATED_DISPATCH)
+    );
+    card.setAttribute('data-detected', String(isHit));
+  }
+
   if (state === FSM_STATES.IDLE) {
     dom.heroTierBadge.hidden = true;
-    dom.heroIcon.innerHTML = getIconSvg('radar', 36);
-    dom.heroSoundName.textContent = i18n.t('heroIdleTitle');
+    dom.heroIcon.innerHTML = getIconSvg('radar', 30);
+    dom.heroSoundName.textContent = appState.micRunning
+      ? i18n.t('heroIdleTitle')
+      : i18n.t('heroStandbyTitle');
     dom.heroSubtext.textContent = appState.micRunning
       ? i18n.t('heroIdleSub')
       : i18n.t('heroStandbySub');
@@ -441,6 +462,7 @@ function renderTop5(list) {
   }
 
   dom.top5List.innerHTML = list
+    .slice(0, 3)
     .map((item) => {
       const mapped = SOUND_MAP[item.categoryName];
       const pct = Math.min(100, Math.max(0, Math.round(item.score * 100)));
