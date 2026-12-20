@@ -143,6 +143,10 @@
             <span id="mic-status-badge" class="mic-badge mono" data-active="false" data-i18n="micStandby">Mic Standby</span>
           </div>
 
+          <div id="live-proof-pill" class="live-proof-pill mono" hidden>
+            LIVE MIC PROOF • -- dB → -- dB (+0 dB AGC)
+          </div>
+
           <div id="hero-escalation-bar" class="escalation-bar" hidden>
             <div class="escalation-meta">
               <span id="escalation-stage-badge" class="escalation-badge mono">STAGE 1 • LOCAL_ALERT</span>
@@ -161,6 +165,15 @@
                 <line x1="12" y1="19" x2="12" y2="22"/>
               </svg>
               <span id="btn-mic-label" data-i18n="btnStartMic">Start Radar</span>
+            </button>
+
+            <button id="btn-speaker-voice-test" type="button" class="btn btn-pill btn-live-test" aria-pressed="false">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+              </svg>
+              <span data-i18n="btnLiveSpeakerVoiceTest">Live Speaker &amp; Voice Test</span>
             </button>
 
             <button id="btn-acknowledge" type="button" class="btn btn-ack" hidden data-i18n="btnAcknowledge">

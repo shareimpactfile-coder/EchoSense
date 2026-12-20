@@ -761,12 +761,50 @@ body {
   gap: 0.65rem;
 }
 
+.live-proof-pill {
+  padding: 0.45rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid rgba(20, 184, 166, 0.42);
+  background: rgba(20, 184, 166, 0.12);
+  color: #5eead4;
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.live-proof-pill[hidden] {
+  display: none;
+}
+
 .btn-radar-cta {
   flex: 1 1 180px;
   min-block-size: 48px;
   border-radius: 999px;
   font-size: 0.94rem;
   font-weight: 700;
+}
+
+.btn-live-test {
+  flex: 1 1 200px;
+  min-block-size: 48px;
+  border-radius: 999px;
+  background: rgba(20, 184, 166, 0.1);
+  border-color: rgba(20, 184, 166, 0.45);
+  color: #99f6e4;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.btn-live-test:hover {
+  background: rgba(20, 184, 166, 0.18);
+  border-color: rgba(20, 184, 166, 0.7);
+}
+
+.btn-live-test[aria-pressed="true"] {
+  background: rgba(20, 184, 166, 0.24);
+  border-color: var(--teal);
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.24);
 }
 
 .btn-ack {
@@ -1558,6 +1596,7 @@ body.is-night-guard.has-active-alert .hero-panel {
   }
 
   .btn-radar-cta,
+  .btn-live-test,
   .btn-ack {
     width: 100%;
     flex: none;

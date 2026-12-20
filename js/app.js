@@ -43,6 +43,8 @@ const dom = {
   micStatusBadge: document.getElementById('mic-status-badge'),
   btnMicToggle: document.getElementById('btn-mic-toggle'),
   btnMicLabel: document.getElementById('btn-mic-label'),
+  btnSpeakerVoiceTest: document.getElementById('btn-speaker-voice-test'),
+  liveProofPill: document.getElementById('live-proof-pill'),
   heroIcon: document.getElementById('hero-icon'),
   heroTierBadge: document.getElementById('hero-tier-badge'),
   heroSoundName: document.getElementById('hero-sound-name'),
@@ -119,6 +121,7 @@ const appState = {
   modelProgress: 0,
   modelDetail: '',
   micRunning: false,
+  liveTestBoost: false,
   captureMode: 'idle',
   rafId: null,
   history: [],
@@ -220,10 +223,15 @@ const audioEngine = new AudioEngine({
 function handlePcmChunk({ pcm, sampleRate }) {
   if (aiClassifier.status !== 'ready') return;
 
-  const { predictions, top5, latencyMs } = aiClassifier.classify(pcm, sampleRate);
+  const { predictions, top5, latencyMs, rawDb, boostedDb, agcGainDb } =
+    aiClassifier.classify(pcm, sampleRate);
   dom.metricLatency.textContent = `${latencyMs.toFixed(1)} ms`;
   appState.lastTop5 = top5;
   renderTop5(top5);
+
+  if (appState.liveTestBoost) {
+    dom.liveProofPill.textContent = `${i18n.t('liveProofPrefix')} • ${rawDb.toFixed(0)} dB → ${boostedDb.toFixed(0)} dB (+${agcGainDb} dB AGC)`;
+  }
 
   const tierScores = aggregateTierScores(predictions);
   fsm.processFrame(tierScores, { isSimulated: false });
@@ -925,11 +933,35 @@ async function refreshMicDevices() {
   dom.micDeviceSelect.value = foundSaved ? savedId : '';
 }
 
+function setLiveTestBoost(enabled) {
+  appState.liveTestBoost = Boolean(enabled);
+  aiClassifier.setLiveTestBoost(appState.liveTestBoost);
+  dom.btnSpeakerVoiceTest.setAttribute('aria-pressed', String(appState.liveTestBoost));
+
+  if (appState.liveTestBoost) {
+    fsm.setConfig({
+      baseThreshold: 0.28,
+      confirmFramesOverride: 1,
+      windowSize: 1,
+    });
+    dom.liveProofPill.hidden = false;
+    dom.liveProofPill.textContent = `${i18n.t('liveProofPrefix')} • -- dB → -- dB (+0 dB AGC)`;
+  } else {
+    fsm.setConfig({
+      baseThreshold: Number(dom.sliderThreshold.value),
+      confirmFramesOverride: null,
+      windowSize: Number(dom.sliderWindow.value),
+    });
+    dom.liveProofPill.hidden = true;
+  }
+}
+
 async function toggleMicrophone() {
   if (appState.micRunning) {
     await audioEngine.stop();
+    setLiveTestBoost(false);
     fsm.reset();
-    return;
+    return false;
   }
 
   audioEngine.stopSynth();
@@ -941,13 +973,26 @@ async function toggleMicrophone() {
     }
     await audioEngine.start();
     await refreshMicDevices();
+    return true;
   } catch (err) {
     if (aiClassifier.status === 'error') {
       dom.micErrorBanner.textContent = `${i18n.t('modelError')}: ${err?.message || ''}`;
       dom.micErrorBanner.hidden = false;
     }
+    return false;
   }
 }
+
+dom.btnSpeakerVoiceTest.addEventListener('click', async () => {
+  if (!appState.micRunning) {
+    const started = await toggleMicrophone();
+    if (started) {
+      setLiveTestBoost(true);
+    }
+    return;
+  }
+  setLiveTestBoost(!appState.liveTestBoost);
+});
 
 dom.micDeviceSelect.addEventListener('change', async () => {
   const nextId = dom.micDeviceSelect.value;

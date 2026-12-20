@@ -20,7 +20,12 @@ export class AIClassifier {
     this.classifier = null;
     this.status = 'unloaded'; // 'unloaded' | 'loading' | 'ready' | 'error'
     this.lastLatencyMs = 0;
+    this.liveTestBoost = false;
     this._loadPromise = null;
+  }
+
+  setLiveTestBoost(enabled) {
+    this.liveTestBoost = Boolean(enabled);
   }
 
   _emitStatus(status, progress = 0, detail = '') {
@@ -62,8 +67,8 @@ export class AIClassifier {
           baseOptions: {
             modelAssetBuffer: modelBuffer,
           },
-          maxResults: 20,
-          scoreThreshold: 0.02,
+          maxResults: 5,
+          scoreThreshold: 0.01,
         });
 
         this._emitStatus('ready', 100, 'ready');
@@ -118,11 +123,10 @@ export class AIClassifier {
   }
 
   /**
-   * Apply bounded RMS/peak gain normalization on a copied Float32Array so quiet
-   * across-the-room external speaker audio (peak ~0.01-0.05) is audible to YAMNet
-   * while true room silence (rms <= 0.0015) remains untouched.
+   * Apply bounded RMS/peak gain normalization or Live Test Boost AGC (-74 dB floor,
+   * up to 24x gain with Math.tanh soft-limiting) on a copied Float32Array.
    * @param {Float32Array} pcmData
-   * @returns {Float32Array}
+   * @returns {{ buffer: Float32Array, rawDb: number, boostedDb: number, agcGainDb: number, gain: number }}
    */
   _normalizeWindow(pcmData) {
     const len = pcmData.length;
@@ -138,33 +142,92 @@ export class AIClassifier {
       if (abs > peak) peak = abs;
     }
 
-    const rms = Math.sqrt(sumSq / (len || 1));
-    if (rms > 0.0015 && peak > 0 && peak < 0.35) {
-      const gain = Math.min(8.0, 0.40 / peak);
+    const rawRms = Math.sqrt(sumSq / (len || 1));
+    const rawDb = rawRms > 1e-6 ? Math.max(-90, 20 * Math.log10(rawRms)) : -90;
+    let gain = 1.0;
+
+    if (this.liveTestBoost) {
+      // -74 dB noise floor (rms > 0.0002), up to 24x gain with Math.tanh soft-limiting
+      if (rawRms > 0.0002 && peak > 0) {
+        gain = Math.min(24.0, Math.max(1.0, 0.50 / peak));
+        for (let i = 0; i < len; i++) {
+          copy[i] = Math.tanh(copy[i] * gain);
+        }
+      }
+    } else if (rawRms > 0.0015 && peak > 0 && peak < 0.35) {
+      gain = Math.min(8.0, 0.40 / peak);
       for (let i = 0; i < len; i++) {
         const boosted = copy[i] * gain;
         copy[i] = boosted > 1 ? 1 : boosted < -1 ? -1 : boosted;
       }
     }
 
-    return copy;
+    let outSumSq = 0;
+    for (let i = 0; i < len; i++) {
+      outSumSq += copy[i] * copy[i];
+    }
+    const outRms = Math.sqrt(outSumSq / (len || 1));
+    const boostedDb = outRms > 1e-6 ? Math.max(-90, 20 * Math.log10(outRms)) : -90;
+    const agcGainDb = gain > 1 ? Math.round(20 * Math.log10(gain)) : 0;
+
+    return { buffer: copy, rawDb, boostedDb, agcGainDb, gain };
   }
 
   /**
-   * Run synchronous WASM inference on a rolling PCM chunk using the true AudioContext sampleRate.
+   * Anti-aliased downsampler to exact 16,000 Hz (15,600 samples for 0.975s)
+   * so YAMNet receives spectral features matching AudioSet training sample rate.
+   * @param {Float32Array} pcmData
+   * @param {number} srcSampleRate
+   * @returns {Float32Array}
+   */
+  _resampleTo16k(pcmData, srcSampleRate) {
+    if (!srcSampleRate || srcSampleRate === 16000) {
+      return pcmData;
+    }
+
+    const srcLen = pcmData.length;
+    const targetLen = Math.max(1, Math.round((srcLen * 16000) / srcSampleRate));
+    const out = new Float32Array(targetLen);
+
+    // Gentle 3-tap low-pass pre-filter when downsampling from >= 24 kHz
+    let filtered = pcmData;
+    if (srcSampleRate > 24000 && srcLen >= 3) {
+      filtered = new Float32Array(srcLen);
+      filtered[0] = pcmData[0];
+      filtered[srcLen - 1] = pcmData[srcLen - 1];
+      for (let i = 1; i < srcLen - 1; i++) {
+        filtered[i] = 0.25 * pcmData[i - 1] + 0.5 * pcmData[i] + 0.25 * pcmData[i + 1];
+      }
+    }
+
+    const ratio = (srcLen - 1) / Math.max(1, targetLen - 1);
+    for (let i = 0; i < targetLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = filtered[idx];
+      const s1 = idx + 1 < srcLen ? filtered[idx + 1] : s0;
+      out[i] = s0 + (s1 - s0) * frac;
+    }
+
+    return out;
+  }
+
+  /**
+   * Run synchronous WASM inference on a rolling PCM chunk resampled to exact 16,000 Hz.
    * @param {Float32Array} pcmData
    * @param {number} sampleRate
-   * @returns {{ predictions: Array<{categoryName: string, score: number}>, top5: Array<{categoryName: string, score: number}>, latencyMs: number }}
    */
   classify(pcmData, sampleRate) {
     if (!this.classifier || this.status !== 'ready') {
-      return { predictions: [], top5: [], latencyMs: 0 };
+      return { predictions: [], top5: [], latencyMs: 0, rawDb: -90, boostedDb: -90, agcGainDb: 0, gain: 1 };
     }
 
-    const normalizedWindow = this._normalizeWindow(pcmData);
+    const { buffer, rawDb, boostedDb, agcGainDb, gain } = this._normalizeWindow(pcmData);
+    const resampled16k = this._resampleTo16k(buffer, sampleRate);
 
     const t0 = performance.now();
-    const results = this.classifier.classify(normalizedWindow, sampleRate);
+    const results = this.classifier.classify(resampled16k, 16000);
     const latencyMs = performance.now() - t0;
     this.lastLatencyMs = latencyMs;
 
@@ -188,6 +251,10 @@ export class AIClassifier {
       predictions: categories,
       top5: categories.slice(0, 5),
       latencyMs,
+      rawDb,
+      boostedDb,
+      agcGainDb,
+      gain,
     };
   }
 

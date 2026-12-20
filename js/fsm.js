@@ -42,6 +42,7 @@ export class AlertFSM {
    */
   constructor(options = {}) {
     this.baseThreshold = options.baseThreshold ?? TIERS.CRITICAL.upperThreshold;
+    this.confirmFramesOverride = options.confirmFramesOverride ?? null;
     this.windowSize = clamp(Math.round(options.windowSize ?? 3), 1, 5);
     this.cooldownMs = clamp(options.cooldownMs ?? 2500, 500, 10000);
     this.localAlertHoldMs = clamp(options.localAlertHoldMs ?? 2000, 0, 10000);
@@ -106,16 +107,17 @@ export class AlertFSM {
     const tier = TIERS[tierId];
     const delta = this.baseThreshold - TIERS.CRITICAL.upperThreshold;
     const upper = clamp(tier.upperThreshold + delta, 0.16, 0.9);
-    const lower = clamp(tier.lowerThreshold + delta * 0.5, 0.08, upper - 0.1);
+    const lower = clamp(tier.lowerThreshold + delta * 0.25, 0.08, upper - 0.1);
     return {
       upper: Number(upper.toFixed(3)),
       lower: Number(lower.toFixed(3)),
-      confirmFrames: tier.confirmFrames,
+      confirmFrames: this.confirmFramesOverride ?? tier.confirmFrames,
     };
   }
 
   setConfig({
     baseThreshold,
+    confirmFramesOverride,
     windowSize,
     cooldownMs,
     localAlertHoldMs,
@@ -126,6 +128,11 @@ export class AlertFSM {
   } = {}) {
     if (typeof baseThreshold === 'number' && !Number.isNaN(baseThreshold)) {
       this.baseThreshold = clamp(baseThreshold, 0.16, 0.8);
+    }
+    if (confirmFramesOverride === null) {
+      this.confirmFramesOverride = null;
+    } else if (typeof confirmFramesOverride === 'number' && !Number.isNaN(confirmFramesOverride)) {
+      this.confirmFramesOverride = clamp(Math.round(confirmFramesOverride), 1, 5);
     }
     if (typeof windowSize === 'number' && !Number.isNaN(windowSize)) {
       this.windowSize = clamp(Math.round(windowSize), 1, 5);
