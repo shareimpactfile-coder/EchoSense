@@ -14,8 +14,8 @@ export const TIERS = {
     bgTint: 'rgba(239, 68, 68, 0.14)',
     borderTint: 'rgba(239, 68, 68, 0.65)',
     vibrationPattern: [300, 100, 300, 100, 300], // SOS-style urgent pulse
-    upperThreshold: 0.38,
-    lowerThreshold: 0.18,
+    upperThreshold: 0.32,
+    lowerThreshold: 0.15,
     confirmFrames: 2,
     i18nKey: 'tierCritical',
   },
@@ -27,7 +27,7 @@ export const TIERS = {
     borderTint: 'rgba(245, 158, 11, 0.6)',
     vibrationPattern: [200, 100, 200], // Double-pulse
     upperThreshold: 0.32,
-    lowerThreshold: 0.16,
+    lowerThreshold: 0.15,
     confirmFrames: 2,
     i18nKey: 'tierWarning',
   },
@@ -38,8 +38,8 @@ export const TIERS = {
     bgTint: 'rgba(56, 189, 248, 0.12)',
     borderTint: 'rgba(56, 189, 248, 0.55)',
     vibrationPattern: [120], // Single pulse
-    upperThreshold: 0.35,
-    lowerThreshold: 0.18,
+    upperThreshold: 0.32,
+    lowerThreshold: 0.15,
     confirmFrames: 2,
     i18nKey: 'tierInfo',
   },
@@ -130,11 +130,67 @@ export function getIconSvg(iconId = 'radar', size = 28) {
 }
 
 /**
- * Look up mapping metadata for a single YAMNet label.
+ * Ordered lowercase substring fallback rules so all YAMNet AudioSet variants
+ * (e.g. "Emergency vehicle", "Fire engine, fire truck (siren)", "Infant cry") map reliably.
+ */
+const SUBSTRING_RULES = [
+  // Specific INFO rule before generic "alarm"
+  { match: 'alarm clock', tier: 'INFO', icon: 'clock', i18nKey: 'sndAlarmClock' },
+
+  // CRITICAL
+  { match: 'fire engine', tier: 'CRITICAL', icon: 'fire', i18nKey: 'sndFireTruck' },
+  { match: 'fire truck', tier: 'CRITICAL', icon: 'fire', i18nKey: 'sndFireTruck' },
+  { match: 'emergency vehicle', tier: 'CRITICAL', icon: 'siren', i18nKey: 'sndSiren' },
+  { match: 'siren', tier: 'CRITICAL', icon: 'siren', i18nKey: 'sndSiren' },
+  { match: 'smoke detector', tier: 'CRITICAL', icon: 'fire', i18nKey: 'sndSmokeAlarm' },
+  { match: 'fire alarm', tier: 'CRITICAL', icon: 'fire', i18nKey: 'sndFireAlarm' },
+  { match: 'screaming', tier: 'CRITICAL', icon: 'alert', i18nKey: 'sndScreaming' },
+  { match: 'glass', tier: 'CRITICAL', icon: 'glass', i18nKey: 'sndGlass' },
+  { match: 'shatter', tier: 'CRITICAL', icon: 'glass', i18nKey: 'sndShatter' },
+  { match: 'breaking', tier: 'CRITICAL', icon: 'glass', i18nKey: 'sndBreaking' },
+  { match: 'alarm', tier: 'CRITICAL', icon: 'alert', i18nKey: 'sndAlarm' },
+
+  // WARNING
+  { match: 'baby cry', tier: 'WARNING', icon: 'baby', i18nKey: 'sndBabyCry' },
+  { match: 'infant cry', tier: 'WARNING', icon: 'baby', i18nKey: 'sndBabyCry' },
+  { match: 'crying, sobbing', tier: 'WARNING', icon: 'baby', i18nKey: 'sndCrying' },
+  { match: 'crying', tier: 'WARNING', icon: 'baby', i18nKey: 'sndCrying' },
+  { match: 'whimper', tier: 'WARNING', icon: 'baby', i18nKey: 'sndWhimper' },
+  { match: 'wail', tier: 'WARNING', icon: 'baby', i18nKey: 'sndWail' },
+  { match: 'child speech', tier: 'WARNING', icon: 'baby', i18nKey: 'sndChildSpeech' },
+  { match: 'doorbell', tier: 'WARNING', icon: 'door', i18nKey: 'sndDoorbell' },
+  { match: 'ding-dong', tier: 'WARNING', icon: 'door', i18nKey: 'sndDingDong' },
+  { match: 'knock', tier: 'WARNING', icon: 'door', i18nKey: 'sndKnock' },
+  { match: 'car horn', tier: 'WARNING', icon: 'horn', i18nKey: 'sndCarHorn' },
+  { match: 'vehicle horn', tier: 'WARNING', icon: 'horn', i18nKey: 'sndCarHorn' },
+  { match: 'honking', tier: 'WARNING', icon: 'horn', i18nKey: 'sndCarHorn' },
+  { match: 'bark', tier: 'WARNING', icon: 'dog', i18nKey: 'sndBark' },
+  { match: 'dog', tier: 'WARNING', icon: 'dog', i18nKey: 'sndDog' },
+
+  // INFO
+  { match: 'telephone', tier: 'INFO', icon: 'phone', i18nKey: 'sndPhone' },
+  { match: 'ringtone', tier: 'INFO', icon: 'phone', i18nKey: 'sndRingtone' },
+  { match: 'beep', tier: 'INFO', icon: 'clock', i18nKey: 'sndBeep' },
+  { match: 'boiling', tier: 'INFO', icon: 'appliance', i18nKey: 'sndBoiling' },
+  { match: 'microwave', tier: 'INFO', icon: 'appliance', i18nKey: 'sndMicrowave' },
+];
+
+/**
+ * Look up mapping metadata for a YAMNet label using exact match first,
+ * then normalized lowercase substring matching.
  * @param {string} categoryName
  */
 export function lookupSound(categoryName) {
-  return SOUND_MAP[categoryName] || null;
+  if (!categoryName || typeof categoryName !== 'string') return null;
+  if (SOUND_MAP[categoryName]) return SOUND_MAP[categoryName];
+
+  const lower = categoryName.toLowerCase();
+  for (const rule of SUBSTRING_RULES) {
+    if (lower.includes(rule.match)) {
+      return { tier: rule.tier, icon: rule.icon, i18nKey: rule.i18nKey };
+    }
+  }
+  return null;
 }
 
 /**
@@ -153,7 +209,7 @@ export function aggregateTierScores(predictions) {
   if (!Array.isArray(predictions)) return result;
 
   for (const item of predictions) {
-    const mapped = SOUND_MAP[item.categoryName];
+    const mapped = lookupSound(item.categoryName);
     if (!mapped) continue;
 
     const val = Math.max(0, Number(item.score) || 0);

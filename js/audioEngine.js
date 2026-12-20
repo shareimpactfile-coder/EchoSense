@@ -17,6 +17,7 @@ export class AudioEngine {
    */
   constructor(options = {}) {
     this.micGain = Math.min(4.0, Math.max(1.0, options.micGain ?? 2.0));
+    this.deviceId = options.deviceId || '';
     this.onPcmChunk = options.onPcmChunk || null;
     this.onStateChange = options.onStateChange || null;
     this.onSynthStateChange = options.onSynthStateChange || null;
@@ -61,6 +62,29 @@ export class AudioEngine {
     if (this.micGainNode && this.audioCtx) {
       this.micGainNode.gain.setTargetAtTime(clamped, this.audioCtx.currentTime, 0.02);
     }
+  }
+
+  /**
+   * Set preferred microphone deviceId ('default' or empty uses system default).
+   * @param {string} deviceId
+   */
+  setDeviceId(deviceId) {
+    this.deviceId = deviceId || '';
+  }
+
+  /**
+   * Enumerate available audio input devices.
+   * @returns {Promise<Array<{deviceId: string, label: string}>>}
+   */
+  async listAudioInputs() {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices
+      .filter((d) => d.kind === 'audioinput')
+      .map((d, idx) => ({
+        deviceId: d.deviceId,
+        label: d.label || `Microphone ${idx + 1}`,
+      }));
   }
 
   /**
@@ -183,18 +207,26 @@ export class AudioEngine {
 
     try {
       // Request raw unprocessed mono audio (prevent WebRTC speech DSP from filtering out alarms/sirens)
+      const rawConstraints = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1,
+      };
+      if (this.deviceId) {
+        rawConstraints.deviceId = { exact: this.deviceId };
+      }
+
       try {
-        this.mediaStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-            channelCount: 1,
-          },
-        });
+        this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: rawConstraints });
       } catch {
-        // Automatic fallback if browser rejects strict audio constraints
-        this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        // Fallback if browser rejects strict constraints or exact deviceId
+        const fallbackAudio = this.deviceId ? { deviceId: { ideal: this.deviceId } } : true;
+        try {
+          this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: fallbackAudio });
+        } catch {
+          this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
       }
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;

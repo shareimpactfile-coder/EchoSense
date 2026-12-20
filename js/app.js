@@ -4,7 +4,7 @@
  * 60fps FFT spectrogram rendering, bilingual UI, and Judge Demo simulation.
  */
 
-import { TIERS, SOUND_MAP, getIconSvg, aggregateTierScores } from './soundMap.js';
+import { TIERS, lookupSound, getIconSvg, aggregateTierScores } from './soundMap.js';
 import { AlertFSM, FSM_STATES, ESCALATION_STAGES } from './fsm.js';
 import { AudioEngine } from './audioEngine.js';
 import { AIClassifier } from './aiClassifier.js';
@@ -14,6 +14,7 @@ import { createTranslator } from './i18n.js';
 const i18n = createTranslator('en');
 const ESCALATION_STORAGE_KEY = 'aar_escalation_config_v1';
 const MIC_GAIN_STORAGE_KEY = 'aar_mic_gain_v1';
+const MIC_DEVICE_STORAGE_KEY = 'aar_mic_device_v1';
 let deferredPrompt = null;
 
 // DOM Elements
@@ -68,6 +69,7 @@ const dom = {
   historyList: document.getElementById('history-list'),
   btnClearHistory: document.getElementById('btn-clear-history'),
 
+  micDeviceSelect: document.getElementById('mic-device-select'),
   sliderMicGain: document.getElementById('slider-mic-gain'),
   valMicGain: document.getElementById('val-mic-gain'),
   sliderThreshold: document.getElementById('slider-threshold'),
@@ -149,11 +151,27 @@ function saveMicGain(value) {
   }
 }
 
+function loadMicDeviceId() {
+  try {
+    return localStorage.getItem(MIC_DEVICE_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveMicDeviceId(deviceId) {
+  try {
+    localStorage.setItem(MIC_DEVICE_STORAGE_KEY, deviceId || '');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 // Instantiate Core Modules
 const spectrogram = new SpectrogramRenderer(dom.spectrogramCanvas, { maxFreqHz: 8000 });
 
 const fsm = new AlertFSM({
-  baseThreshold: 0.38,
+  baseThreshold: 0.32,
   windowSize: 3,
   cooldownMs: 2500,
   localAlertHoldMs: 2000,
@@ -175,6 +193,7 @@ const aiClassifier = new AIClassifier({
 
 const audioEngine = new AudioEngine({
   micGain: loadMicGain(),
+  deviceId: loadMicDeviceId(),
   onPcmChunk: handlePcmChunk,
   onStateChange: ({ running, mode, sampleRate }) => {
     appState.micRunning = running;
@@ -479,7 +498,7 @@ function renderTop5(list) {
   dom.top5List.innerHTML = list
     .slice(0, 3)
     .map((item) => {
-      const mapped = SOUND_MAP[item.categoryName];
+      const mapped = lookupSound(item.categoryName);
       const pct = Math.min(100, Math.max(0, Math.round(item.score * 100)));
       const tierAttr = mapped ? `data-tier="${mapped.tier}"` : '';
       const nameCls = mapped ? 'pred-name is-mapped' : 'pred-name';
@@ -882,6 +901,30 @@ async function dispatchEscalationAlert({ tierId, soundLabel, confidence, sustain
 dom.btnMicToggle.addEventListener('click', toggleMicrophone);
 dom.btnNightMic.addEventListener('click', toggleMicrophone);
 
+async function refreshMicDevices() {
+  if (!dom.micDeviceSelect) return;
+  const savedId = audioEngine.deviceId || loadMicDeviceId();
+  const inputs = await audioEngine.listAudioInputs();
+
+  dom.micDeviceSelect.innerHTML = '';
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = '';
+  defaultOpt.textContent = i18n.t('micDeviceDefault');
+  dom.micDeviceSelect.appendChild(defaultOpt);
+
+  let foundSaved = false;
+  for (const dev of inputs) {
+    if (!dev.deviceId || dev.deviceId === 'default') continue;
+    const opt = document.createElement('option');
+    opt.value = dev.deviceId;
+    opt.textContent = dev.label;
+    if (dev.deviceId === savedId) foundSaved = true;
+    dom.micDeviceSelect.appendChild(opt);
+  }
+
+  dom.micDeviceSelect.value = foundSaved ? savedId : '';
+}
+
 async function toggleMicrophone() {
   if (appState.micRunning) {
     await audioEngine.stop();
@@ -897,12 +940,35 @@ async function toggleMicrophone() {
       await aiClassifier.init();
     }
     await audioEngine.start();
+    await refreshMicDevices();
   } catch (err) {
     if (aiClassifier.status === 'error') {
       dom.micErrorBanner.textContent = `${i18n.t('modelError')}: ${err?.message || ''}`;
       dom.micErrorBanner.hidden = false;
     }
   }
+}
+
+dom.micDeviceSelect.addEventListener('change', async () => {
+  const nextId = dom.micDeviceSelect.value;
+  audioEngine.setDeviceId(nextId);
+  saveMicDeviceId(nextId);
+
+  if (appState.micRunning) {
+    await audioEngine.stop();
+    fsm.reset();
+    try {
+      await audioEngine.start();
+    } catch {
+      // Handled by audioEngine onError
+    }
+  }
+});
+
+if (navigator.mediaDevices?.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => {
+    refreshMicDevices().catch(() => {});
+  });
 }
 
 dom.btnNightGuard.addEventListener('click', () => setNightGuard(!appState.nightGuard));
@@ -1092,11 +1158,12 @@ if (typeof standaloneMedia.addEventListener === 'function') {
 // Periodic cooldown timer ticker
 setInterval(() => fsm.tick(), 250);
 
-// Initial render + Mic Gain + Escalation Config + Model Preload + Service Worker Registration
+// Initial render + Mic Gain + Devices + Escalation Config + Model Preload + Service Worker
 i18n.setLang('en');
 const initialMicGain = loadMicGain();
 dom.sliderMicGain.value = initialMicGain.toFixed(1);
 dom.valMicGain.textContent = `${initialMicGain.toFixed(1)}x`;
+refreshMicDevices().catch(() => {});
 syncInstallButtonVisibility();
 loadEscalationConfig();
 updateNightWakeLockLabel();

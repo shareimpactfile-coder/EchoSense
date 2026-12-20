@@ -374,6 +374,14 @@
         <div class="drawer-content tuning-grid">
           <div class="sliders-col">
             <div class="control-group">
+              <label for="mic-device-select" data-i18n="micDeviceLabel">Microphone Input Device</label>
+              <select id="mic-device-select" class="select-input" aria-describedby="hint-mic-device">
+                <option value="" data-i18n="micDeviceDefault">System Default Microphone</option>
+              </select>
+              <p id="hint-mic-device" class="control-hint" data-i18n="micDeviceHint">Switch between built-in laptop mic and external USB audio interfaces.</p>
+            </div>
+
+            <div class="control-group">
               <div class="control-header">
                 <label for="slider-mic-gain" data-i18n="sliderMicGainLabel">Mic Boost (Pre-Amp Gain)</label>
                 <span id="val-mic-gain" class="mono control-val">2.0x</span>
@@ -385,9 +393,9 @@
             <div class="control-group">
               <div class="control-header">
                 <label for="slider-threshold" data-i18n="sliderThresholdLabel">Detection Sensitivity (Upper Threshold)</label>
-                <span id="val-threshold" class="mono control-val">0.38</span>
+                <span id="val-threshold" class="mono control-val">0.32</span>
               </div>
-              <input id="slider-threshold" type="range" min="0.20" max="0.75" step="0.02" value="0.38" aria-describedby="hint-threshold">
+              <input id="slider-threshold" type="range" min="0.20" max="0.75" step="0.02" value="0.32" aria-describedby="hint-threshold">
               <p id="hint-threshold" class="control-hint" data-i18n="sliderThresholdHint">Lower values trigger earlier; hysteresis lower bound tracks automatically.</p>
             </div>
 

@@ -134,6 +134,9 @@ export const TRANSLATIONS = {
     // DSP & FSM Tuning Drawer
     drawerTuningTitle: 'DSP / FSM Tuning',
     drawerTuningBadge: 'Schmitt Hysteresis',
+    micDeviceLabel: 'Microphone Input Device',
+    micDeviceDefault: 'System Default Microphone',
+    micDeviceHint: 'Switch between built-in laptop mic and external USB audio interfaces.',
     sliderMicGainLabel: 'Mic Boost (Pre-Amp Gain)',
     sliderMicGainHint: 'Boosts quiet across-the-room sounds (1.0x–4.0x; default 2.0x / +6 dB).',
     sliderThresholdLabel: 'Detection Sensitivity (Upper Threshold)',
@@ -353,6 +356,9 @@ export const TRANSLATIONS = {
     // DSP & FSM Tuning Drawer
     drawerTuningTitle: 'DSP နှင့် FSM ချိန်ညှိချက်များ',
     drawerTuningBadge: 'Schmitt Hysteresis',
+    micDeviceLabel: 'မိုက်ခရိုဖုန်း စက်ပစ္စည်း ရွေးချယ်မှု',
+    micDeviceDefault: 'စက်၏ ပုံမှန်မိုက်ခရိုဖုန်း',
+    micDeviceHint: 'လက်ပ်တော့မိုက်ခရိုဖုန်းနှင့် ပြင်ပ USB မိုက်ခရိုဖုန်းများအကြား ပြောင်းလဲနိုင်သည်။',
     sliderMicGainLabel: 'မိုက်ခရိုဖုန်း အသံမြှင့်တင်မှု (Pre-Amp Gain)',
     sliderMicGainHint: 'အခန်းတစ်ဖက်မှ တိုးသောအသံများကို မြှင့်တင်ပေးသည် (1.0x–4.0x; ပုံမှန် 2.0x / +6 dB)။',
     sliderThresholdLabel: 'အာရုံခံနိုင်စွမ်း (Upper Threshold)',

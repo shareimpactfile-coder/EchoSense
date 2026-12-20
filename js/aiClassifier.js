@@ -118,6 +118,39 @@ export class AIClassifier {
   }
 
   /**
+   * Apply bounded RMS/peak gain normalization on a copied Float32Array so quiet
+   * across-the-room external speaker audio (peak ~0.01-0.05) is audible to YAMNet
+   * while true room silence (rms <= 0.0015) remains untouched.
+   * @param {Float32Array} pcmData
+   * @returns {Float32Array}
+   */
+  _normalizeWindow(pcmData) {
+    const len = pcmData.length;
+    const copy = new Float32Array(len);
+    let sumSq = 0;
+    let peak = 0;
+
+    for (let i = 0; i < len; i++) {
+      const s = pcmData[i];
+      copy[i] = s;
+      sumSq += s * s;
+      const abs = s < 0 ? -s : s;
+      if (abs > peak) peak = abs;
+    }
+
+    const rms = Math.sqrt(sumSq / (len || 1));
+    if (rms > 0.0015 && peak > 0 && peak < 0.35) {
+      const gain = Math.min(8.0, 0.40 / peak);
+      for (let i = 0; i < len; i++) {
+        const boosted = copy[i] * gain;
+        copy[i] = boosted > 1 ? 1 : boosted < -1 ? -1 : boosted;
+      }
+    }
+
+    return copy;
+  }
+
+  /**
    * Run synchronous WASM inference on a rolling PCM chunk using the true AudioContext sampleRate.
    * @param {Float32Array} pcmData
    * @param {number} sampleRate
@@ -128,8 +161,10 @@ export class AIClassifier {
       return { predictions: [], top5: [], latencyMs: 0 };
     }
 
+    const normalizedWindow = this._normalizeWindow(pcmData);
+
     const t0 = performance.now();
-    const results = this.classifier.classify(pcmData, sampleRate);
+    const results = this.classifier.classify(normalizedWindow, sampleRate);
     const latencyMs = performance.now() - t0;
     this.lastLatencyMs = latencyMs;
 
