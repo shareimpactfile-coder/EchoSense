@@ -8,6 +8,7 @@ export const TRANSLATIONS = {
     appTitle: 'EchoSense',
     appSubtitle: 'Offline Edge-AI Acoustic Alert Radar',
     privacyPill: 'Local WASM • 0 B Sent to Cloud',
+    localZeroCloud: 'Local 0B Cloud',
     btnResponsibleAi: 'Responsible AI',
     btnInstallApp: 'Install App',
     installManualGuide:
@@ -23,8 +24,8 @@ export const TRANSLATIONS = {
     modelLoadingWasm: 'Loading WASM Runtime…',
     modelLoadingTflite: 'Downloading YAMNet (4.1 MB)…',
     modelInitializing: 'Initializing TFLite Graph…',
-    modelReadyOnline: 'YAMNet Ready • Cached',
-    modelReadyOffline: 'YAMNet Ready • Offline Mode',
+    modelReadyOnline: 'YAMNet Ready',
+    modelReadyOffline: 'YAMNet Offline Ready',
     modelError: 'Model Load Failed',
     btnRetryModel: 'Retry Model',
 
@@ -207,6 +208,7 @@ export const TRANSLATIONS = {
     appTitle: 'EchoSense',
     appSubtitle: 'Offline Edge-AI Acoustic Alert Radar • အင်တာနက်မလို အသံသတိပေးစနစ်',
     privacyPill: 'Local WASM • 0 B Cloud သို့မပို့ပါ',
+    localZeroCloud: 'Local 0B Cloud',
     btnResponsibleAi: 'Responsible AI',
     btnInstallApp: 'အက်ပ်အဖြစ်သွင်းမည်',
     installManualGuide:
@@ -222,8 +224,8 @@ export const TRANSLATIONS = {
     modelLoadingWasm: 'WASM စနစ် တင်နေသည်…',
     modelLoadingTflite: 'YAMNet (4.1 MB) ဒေါင်းလုဒ်ဆွဲနေသည်…',
     modelInitializing: 'TFLite စနစ် ပြင်ဆင်နေသည်…',
-    modelReadyOnline: 'YAMNet အသင့်ဖြစ်ပြီ • သိမ်းဆည်းပြီး',
-    modelReadyOffline: 'YAMNet အသင့်ဖြစ်ပြီ • အော့ဖ်လိုင်းစနစ်',
+    modelReadyOnline: 'YAMNet အသင့်',
+    modelReadyOffline: 'YAMNet အော့ဖ်လိုင်း အသင့်',
     modelError: 'မော်ဒယ် တင်၍မရပါ',
     btnRetryModel: 'ပြန်ကြိုးစားမည်',
 
@@ -412,7 +414,10 @@ export function createTranslator(initialLang = 'en') {
     },
     setLang(lang) {
       currentLang = lang === 'my' ? 'my' : 'en';
-      document.documentElement.lang = currentLang;
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = currentLang;
+        document.documentElement.dataset.lang = currentLang;
+      }
       return currentLang;
     },
     t(key) {

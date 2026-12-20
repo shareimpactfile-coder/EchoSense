@@ -505,18 +505,20 @@ function renderNetworkAndModelStatus() {
   if (modelStatus === 'loading') {
     dom.statusPill.setAttribute('data-status', 'loading');
     if (modelDetail === 'model') {
-      dom.statusPillText.textContent = `${i18n.t('modelLoadingTflite')} ${modelProgress}%`;
+      dom.statusPillText.textContent = `${i18n.t('modelLoadingTflite')} ${modelProgress}% • ${i18n.t('localZeroCloud')}`;
     } else if (modelDetail === 'init') {
-      dom.statusPillText.textContent = i18n.t('modelInitializing');
+      dom.statusPillText.textContent = `${i18n.t('modelInitializing')} • ${i18n.t('localZeroCloud')}`;
     } else {
-      dom.statusPillText.textContent = i18n.t('modelLoadingWasm');
+      dom.statusPillText.textContent = `${i18n.t('modelLoadingWasm')} • ${i18n.t('localZeroCloud')}`;
     }
     return;
   }
 
   if (modelStatus === 'ready') {
     dom.statusPill.setAttribute('data-status', online ? 'ready' : 'offline');
-    dom.statusPillText.textContent = online ? i18n.t('modelReadyOnline') : i18n.t('modelReadyOffline');
+    dom.statusPillText.textContent = online
+      ? `${i18n.t('modelReadyOnline')} • ${i18n.t('localZeroCloud')}`
+      : `${i18n.t('modelReadyOffline')} • ${i18n.t('localZeroCloud')}`;
     return;
   }
 
@@ -527,10 +529,11 @@ function renderNetworkAndModelStatus() {
   }
 
   dom.statusPill.setAttribute('data-status', online ? 'loading' : 'offline');
-  dom.statusPillText.textContent = `${i18n.t('modelUnloaded')} • ${online ? i18n.t('netOnline') : i18n.t('netOffline')}`;
+  dom.statusPillText.textContent = `${i18n.t('modelUnloaded')} • ${i18n.t('localZeroCloud')}`;
 }
 
 function updateMicUi(running, mode, sampleRate) {
+  dom.heroPanel.setAttribute('data-monitoring', String(running));
   dom.btnMicToggle.classList.toggle('is-active', running);
   dom.btnMicLabel.textContent = running ? i18n.t('btnStopMic') : i18n.t('btnStartMic');
   dom.micStatusBadge.setAttribute('data-active', String(running));
@@ -1152,6 +1155,7 @@ if (typeof standaloneMedia.addEventListener === 'function') {
 setInterval(() => fsm.tick(), 250);
 
 // Initial render + Escalation Config + Model Preload + Service Worker Registration
+i18n.setLang('en');
 syncInstallButtonVisibility();
 loadEscalationConfig();
 updateNightWakeLockLabel();
