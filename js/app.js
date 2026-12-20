@@ -1,0 +1,1168 @@
+/**
+ * Acoustic Alert Radar — Main Application Controller
+ * Coordinates DSP capture, local YAMNet WASM inference, deterministic FSM alerts,
+ * 60fps FFT spectrogram rendering, bilingual UI, and Judge Demo simulation.
+ */
+
+import { TIERS, SOUND_MAP, getIconSvg, aggregateTierScores } from './soundMap.js';
+import { AlertFSM, FSM_STATES, ESCALATION_STAGES } from './fsm.js';
+import { AudioEngine } from './audioEngine.js';
+import { AIClassifier } from './aiClassifier.js';
+import { SpectrogramRenderer } from './spectrogram.js';
+import { createTranslator } from './i18n.js';
+
+const i18n = createTranslator('en');
+const ESCALATION_STORAGE_KEY = 'aar_escalation_config_v1';
+let deferredPrompt = null;
+
+// DOM Elements
+const dom = {
+  safeFlashOverlay: document.getElementById('safe-flash-overlay'),
+  alertLiveRegion: document.getElementById('alert-live-region'),
+  statusPill: document.getElementById('status-pill'),
+  statusPillText: document.getElementById('status-pill-text'),
+  btnRetryModel: document.getElementById('btn-retry-model'),
+  btnNightGuard: document.getElementById('btn-night-guard'),
+  btnLangToggle: document.getElementById('btn-lang-toggle'),
+  installAppBtn: document.getElementById('installAppBtn'),
+  btnRaiOpen: document.getElementById('btn-rai-open'),
+  installStatusBanner: document.getElementById('installStatusBanner'),
+  installStatusText: document.getElementById('installStatusText'),
+  installBannerCloseBtn: document.getElementById('installBannerCloseBtn'),
+
+  heroPanel: document.getElementById('hero-panel'),
+  fsmStateBadge: document.getElementById('fsm-state-badge'),
+  fsmStepItems: Array.from(document.querySelectorAll('.fsm-steps li')),
+  micStatusBadge: document.getElementById('mic-status-badge'),
+  btnMicToggle: document.getElementById('btn-mic-toggle'),
+  btnMicLabel: document.getElementById('btn-mic-label'),
+  heroIcon: document.getElementById('hero-icon'),
+  heroTierBadge: document.getElementById('hero-tier-badge'),
+  heroSoundName: document.getElementById('hero-sound-name'),
+  heroSimBadge: document.getElementById('hero-sim-badge'),
+  heroSubtext: document.getElementById('hero-subtext'),
+  heroConfidenceBar: document.getElementById('hero-confidence-bar'),
+  heroConfidenceVal: document.getElementById('hero-confidence-val'),
+  heroRawVal: document.getElementById('hero-raw-val'),
+  heroEscalationBar: document.getElementById('hero-escalation-bar'),
+  escalationStageBadge: document.getElementById('escalation-stage-badge'),
+  escalationSustainedText: document.getElementById('escalation-sustained-text'),
+  escalationCountdownText: document.getElementById('escalation-countdown-text'),
+  micErrorBanner: document.getElementById('mic-error-banner'),
+  toggleSafeFlash: document.getElementById('toggle-safe-flash'),
+  btnAcknowledge: document.getElementById('btn-acknowledge'),
+
+  rmsMeterFill: document.getElementById('rms-meter-fill'),
+  rmsDbValue: document.getElementById('rms-db-value'),
+  spectrogramCanvas: document.getElementById('spectrogram-canvas'),
+
+  metricLatency: document.getElementById('metric-latency'),
+  metricSamplerate: document.getElementById('metric-samplerate'),
+  metricDsp: document.getElementById('metric-dsp'),
+  top5List: document.getElementById('top5-list'),
+  historyList: document.getElementById('history-list'),
+  btnClearHistory: document.getElementById('btn-clear-history'),
+
+  sliderThreshold: document.getElementById('slider-threshold'),
+  valThreshold: document.getElementById('val-threshold'),
+  sliderWindow: document.getElementById('slider-window'),
+  valWindow: document.getElementById('val-window'),
+  sliderCooldown: document.getElementById('slider-cooldown'),
+  valCooldown: document.getElementById('val-cooldown'),
+  toggleCritical: document.getElementById('toggle-tier-critical'),
+  toggleWarning: document.getElementById('toggle-tier-warning'),
+  toggleInfo: document.getElementById('toggle-tier-info'),
+
+  selectSustainedThreshold: document.getElementById('select-sustained-threshold'),
+  selectEscalationDelay: document.getElementById('select-escalation-delay'),
+  inputWebhookUrl: document.getElementById('input-webhook-url'),
+  inputTgToken: document.getElementById('input-tg-token'),
+  inputTgChatId: document.getElementById('input-tg-chatid'),
+  btnTestDispatch: document.getElementById('btn-test-dispatch'),
+  btnClearEscalation: document.getElementById('btn-clear-escalation'),
+  dispatchStatusMsg: document.getElementById('dispatch-status-msg'),
+
+  btnSynthSiren: document.getElementById('btn-synth-siren'),
+  btnSynthSmoke: document.getElementById('btn-synth-smoke'),
+  btnSynthKnock: document.getElementById('btn-synth-knock'),
+  btnSynthStop: document.getElementById('btn-synth-stop'),
+
+  btnSimSiren: document.getElementById('btn-sim-siren'),
+  btnSimBaby: document.getElementById('btn-sim-baby'),
+  btnSimKnock: document.getElementById('btn-sim-knock'),
+  btnSimSpike: document.getElementById('btn-sim-spike'),
+  btnSimPassingSiren: document.getElementById('btn-sim-passing-siren'),
+  btnSimSustained: document.getElementById('btn-sim-sustained'),
+  btnSimStop: document.getElementById('btn-sim-stop'),
+  simStatusBanner: document.getElementById('sim-status-banner'),
+
+  nightGuardPanel: document.getElementById('night-guard-panel'),
+  nightPulseDot: document.getElementById('night-pulse-dot'),
+  nightGuardStatus: document.getElementById('night-guard-status'),
+  nightClockTime: document.getElementById('night-clock-time'),
+  nightClockDate: document.getElementById('night-clock-date'),
+  nightWakeLockNote: document.getElementById('night-wakelock-note'),
+  nightSustainedStatus: document.getElementById('night-sustained-status'),
+  btnNightMic: document.getElementById('btn-night-mic'),
+  btnNightExit: document.getElementById('btn-night-exit'),
+
+  raiModal: document.getElementById('rai-modal'),
+  btnRaiClose: document.getElementById('btn-rai-close'),
+};
+
+// Application State
+const appState = {
+  modelStatus: 'unloaded',
+  modelProgress: 0,
+  modelDetail: '',
+  micRunning: false,
+  captureMode: 'idle',
+  rafId: null,
+  simTimer: null,
+  history: [],
+  lastSnapshot: null,
+  lastTop5: [],
+  nightGuard: false,
+  wakeLock: null,
+  wakeLockSupported: 'wakeLock' in navigator,
+  nightClockTimer: null,
+  simRestoreConfig: null,
+};
+
+// Instantiate Core Modules
+const spectrogram = new SpectrogramRenderer(dom.spectrogramCanvas, { maxFreqHz: 8000 });
+
+const fsm = new AlertFSM({
+  baseThreshold: 0.45,
+  windowSize: 3,
+  cooldownMs: 2500,
+  localAlertHoldMs: 2000,
+  sustainedThresholdMs: 60000,
+  episodeGapResetMs: 3500,
+  onTransition: handleFsmTransition,
+  onEscalation: handleFsmEscalation,
+  onUpdate: renderFsmSnapshot,
+});
+
+const aiClassifier = new AIClassifier({
+  onStatus: ({ status, progress, detail }) => {
+    appState.modelStatus = status;
+    appState.modelProgress = progress;
+    appState.modelDetail = detail;
+    renderNetworkAndModelStatus();
+  },
+});
+
+const audioEngine = new AudioEngine({
+  onPcmChunk: handlePcmChunk,
+  onStateChange: ({ running, mode, sampleRate }) => {
+    appState.micRunning = running;
+    appState.captureMode = mode;
+    updateMicUi(running, mode, sampleRate);
+    syncAnimationLoop();
+  },
+  onSynthStateChange: (activeType) => {
+    dom.btnSynthStop.hidden = !activeType;
+    syncAnimationLoop();
+  },
+  onError: (err) => {
+    dom.micErrorBanner.textContent = `${i18n.t('micDenied')} (${err?.message || 'Error'})`;
+    dom.micErrorBanner.hidden = false;
+  },
+});
+
+/* ==========================================================================
+   AI Inference & Audio Frame Handling
+   ========================================================================== */
+function handlePcmChunk({ pcm, sampleRate }) {
+  // Ignore real mic silence/noise if Judge Demo FSM simulator is actively running
+  if (appState.simTimer) return;
+
+  if (aiClassifier.status !== 'ready') return;
+
+  const { predictions, top5, latencyMs } = aiClassifier.classify(pcm, sampleRate);
+  dom.metricLatency.textContent = `${latencyMs.toFixed(1)} ms`;
+  appState.lastTop5 = top5;
+  renderTop5(top5);
+
+  const tierScores = aggregateTierScores(predictions);
+  fsm.processFrame(tierScores, { isSimulated: false });
+}
+
+/* ==========================================================================
+   60fps Spectrogram & RMS Visualization Loop
+   ========================================================================== */
+function syncAnimationLoop() {
+  const shouldAnimate = Boolean(audioEngine.getActiveAnalyser());
+  if (shouldAnimate && !appState.rafId) {
+    const loop = () => {
+      const frame = audioEngine.readAnalysisFrame();
+      if (!frame) {
+        appState.rafId = null;
+        dom.rmsMeterFill.style.width = '0%';
+        dom.rmsDbValue.textContent = '-90 dB';
+        return;
+      }
+
+      spectrogram.pushFrame(frame.freqData, frame.sampleRate, frame.fftSize);
+
+      // Map -75 dBFS..0 dBFS to 0%..100%
+      const pct = Math.max(0, Math.min(100, ((frame.db + 75) / 75) * 100));
+      dom.rmsMeterFill.style.width = `${pct.toFixed(0)}%`;
+      dom.rmsDbValue.textContent = `${frame.db.toFixed(0)} dB`;
+
+      appState.rafId = requestAnimationFrame(loop);
+    };
+    appState.rafId = requestAnimationFrame(loop);
+  } else if (!shouldAnimate && appState.rafId) {
+    cancelAnimationFrame(appState.rafId);
+    appState.rafId = null;
+    dom.rmsMeterFill.style.width = '0%';
+    dom.rmsDbValue.textContent = '-90 dB';
+  }
+}
+
+/* ==========================================================================
+   FSM Transitions, Haptics, Live Region & Safe Flash
+   ========================================================================== */
+function handleFsmTransition(event) {
+  const { tierId, to, label, i18nKey, smoothedScore, isSimulated, timestamp } = event;
+  const tier = TIERS[tierId];
+
+  if (to === FSM_STATES.ALERT_ACTIVE) {
+    const displaySound = i18nKey ? i18n.t(i18nKey) : label || i18n.t(tier.i18nKey);
+    const tierName = i18n.t(tier.i18nKey);
+
+    // Safe Vibration API actuation
+    if (typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(tier.vibrationPattern);
+      } catch {
+        // Ignore if browser blocks vibration before gesture
+      }
+    }
+
+    // Assertive screen-reader announcement (confirmed alerts only)
+    const simPrefix = isSimulated ? `${i18n.t('simulatedTag')} ` : '';
+    dom.alertLiveRegion.textContent = `${simPrefix}${tierName}: ${displaySound} (${Math.round(smoothedScore * 100)}%)`;
+
+    // Safe Flash overlay (off by default; only pulses if user opted in)
+    updateSafeFlash(tierId, true);
+
+    // Append to Event Log
+    appState.history.unshift({
+      id: `${timestamp}-${tierId}`,
+      tierId,
+      label: label || tierId,
+      i18nKey,
+      score: smoothedScore,
+      isSimulated,
+      timestamp,
+    });
+    if (appState.history.length > 25) {
+      appState.history.length = 25;
+    }
+    renderHistory();
+  } else if (event.from === FSM_STATES.ALERT_ACTIVE) {
+    updateSafeFlash(tierId, false);
+  }
+}
+
+async function handleFsmEscalation(event) {
+  const { tierId, toStage, label, i18nKey, smoothedScore, sustainedDurationMs, isSimulated } = event;
+  const tier = TIERS[tierId];
+  const displaySound = i18nKey ? i18n.t(i18nKey) : label || i18n.t(tier.i18nKey);
+
+  if (toStage === ESCALATION_STAGES.SUSTAINED_VERIFYING) {
+    if (typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate([400, 100, 400, 100, 400]);
+      } catch {
+        // Ignore
+      }
+    }
+    const simPrefix = isSimulated ? `${i18n.t('simulatedTag')} ` : '';
+    dom.alertLiveRegion.textContent = `${simPrefix}${i18n.t('escStage2Title')}: ${displaySound}`;
+  } else if (toStage === ESCALATION_STAGES.ESCALATED_DISPATCH) {
+    if (isSimulated) {
+      setDispatchStatus(`${i18n.t('simulatedTag')} ${i18n.t('dispatchSimDryRun')}`, 'ok');
+      return;
+    }
+    await dispatchEscalationAlert({
+      tierId,
+      soundLabel: label || displaySound,
+      confidence: smoothedScore,
+      sustainedDurationMs,
+      isTest: false,
+    });
+  }
+}
+
+function updateSafeFlash(tierId, active) {
+  if (!active || !dom.toggleSafeFlash.checked || (tierId !== 'CRITICAL' && tierId !== 'WARNING')) {
+    dom.safeFlashOverlay.classList.remove('is-pulsing');
+    dom.safeFlashOverlay.removeAttribute('data-tier');
+    return;
+  }
+  dom.safeFlashOverlay.setAttribute('data-tier', tierId);
+  dom.safeFlashOverlay.classList.add('is-pulsing');
+}
+
+function renderFsmSnapshot(snapshot) {
+  appState.lastSnapshot = snapshot;
+  const primary = snapshot.primary;
+  const state = primary.state;
+  const tierId = state === FSM_STATES.IDLE ? 'IDLE' : primary.tierId;
+
+  dom.heroPanel.setAttribute('data-state', state);
+  dom.heroPanel.setAttribute('data-tier', tierId);
+
+  dom.fsmStateBadge.setAttribute('data-state', state);
+  dom.fsmStateBadge.textContent = i18n.t(`state_${state}`);
+
+  for (const li of dom.fsmStepItems) {
+    li.classList.toggle('is-current', li.dataset.step === state);
+  }
+
+  // Confidence bar & numbers
+  const smoothedPct = Math.round((primary.smoothedScore || 0) * 100);
+  const rawPct = Math.round((primary.rawScore || 0) * 100);
+  dom.heroConfidenceBar.value = smoothedPct;
+  dom.heroConfidenceVal.textContent = `${smoothedPct}%`;
+  dom.heroRawVal.textContent = `${rawPct}%`;
+
+  // Simulated tag & Acknowledge button
+  dom.heroSimBadge.hidden = !primary.isSimulated || state === FSM_STATES.IDLE;
+  const isEscalating =
+    primary.escalationStage === ESCALATION_STAGES.SUSTAINED_VERIFYING ||
+    primary.escalationStage === ESCALATION_STAGES.ESCALATED_DISPATCH;
+  dom.btnAcknowledge.hidden =
+    state !== FSM_STATES.ALERT_ACTIVE && state !== FSM_STATES.VERIFYING && !isEscalating;
+
+  // Toggle Night Guard visibility: snap immediately to full-brightness alert UI when detecting/escalating
+  const hasActiveAlert =
+    state === FSM_STATES.VERIFYING || state === FSM_STATES.ALERT_ACTIVE || isEscalating;
+  document.body.classList.toggle('has-active-alert', hasActiveAlert);
+  if (appState.nightGuard) {
+    dom.nightGuardPanel.hidden = hasActiveAlert;
+  }
+
+  renderEscalationBar(primary);
+  renderNightSustainedStatus(primary);
+
+  if (state === FSM_STATES.IDLE) {
+    dom.heroTierBadge.hidden = true;
+    dom.heroIcon.innerHTML = getIconSvg('radar', 36);
+    dom.heroSoundName.textContent = i18n.t('heroIdleTitle');
+    dom.heroSubtext.textContent = appState.micRunning
+      ? i18n.t('heroIdleSub')
+      : i18n.t('heroStandbySub');
+    updateSafeFlash(null, false);
+  } else if (state === FSM_STATES.VERIFYING) {
+    const tier = TIERS[primary.tierId];
+    const sndName = primary.activeI18nKey ? i18n.t(primary.activeI18nKey) : primary.activeLabel || i18n.t(tier.i18nKey);
+    dom.heroTierBadge.hidden = false;
+    dom.heroTierBadge.setAttribute('data-tier', primary.tierId);
+    dom.heroTierBadge.textContent = i18n.t(tier.i18nKey);
+    dom.heroIcon.innerHTML = getIconSvg(primary.activeIcon || 'alert', 36);
+    dom.heroSoundName.textContent = `${i18n.t('heroVerifyingTitle')} (${sndName})`;
+    dom.heroSubtext.textContent = `${primary.verifyCount}/${primary.thresholds.confirmFrames} • Threshold ${(primary.thresholds.upper * 100).toFixed(0)}%`;
+  } else if (state === FSM_STATES.ALERT_ACTIVE) {
+    const tier = TIERS[primary.tierId];
+    const sndName = primary.activeI18nKey ? i18n.t(primary.activeI18nKey) : primary.activeLabel || i18n.t(tier.i18nKey);
+    dom.heroTierBadge.hidden = false;
+    dom.heroTierBadge.setAttribute('data-tier', primary.tierId);
+    dom.heroTierBadge.textContent = i18n.t(tier.i18nKey);
+    dom.heroIcon.innerHTML = getIconSvg(primary.activeIcon || 'alert', 36);
+    dom.heroSoundName.textContent = sndName;
+    dom.heroSubtext.textContent = primary.activeLabel || tier.id;
+    updateSafeFlash(primary.tierId, true);
+  } else if (state === FSM_STATES.COOLDOWN) {
+    const tier = TIERS[primary.tierId];
+    const remSec = (primary.cooldownRemainingMs / 1000).toFixed(1);
+    dom.heroTierBadge.hidden = false;
+    dom.heroTierBadge.setAttribute('data-tier', primary.tierId);
+    dom.heroTierBadge.textContent = i18n.t(tier.i18nKey);
+    dom.heroIcon.innerHTML = getIconSvg(primary.activeIcon || 'radar', 36);
+    dom.heroSoundName.textContent = `${i18n.t('heroCooldownTitle')} (${remSec}s)`;
+    dom.heroSubtext.textContent = i18n.t('heroCooldownSub');
+    updateSafeFlash(null, false);
+  }
+}
+
+function renderEscalationBar(primary) {
+  const stage = primary.escalationStage || ESCALATION_STAGES.NONE;
+  if (stage === ESCALATION_STAGES.NONE) {
+    dom.heroEscalationBar.hidden = true;
+    dom.heroEscalationBar.removeAttribute('data-stage');
+    return;
+  }
+
+  dom.heroEscalationBar.hidden = false;
+  dom.heroEscalationBar.setAttribute('data-stage', stage);
+  const sustainedSec = Math.round((primary.sustainedDurationMs || 0) / 1000);
+  const thresholdSec = Math.round((primary.sustainedThresholdMs || 60000) / 1000);
+  dom.escalationSustainedText.textContent = `${i18n.t('escSustainedPrefix')}: ${sustainedSec}s / ${thresholdSec}s`;
+
+  if (stage === ESCALATION_STAGES.LOCAL_ALERT) {
+    dom.escalationStageBadge.textContent = i18n.t('escStage1Badge');
+    const remSec = Math.ceil((primary.sustainedRemainingMs || 0) / 1000);
+    dom.escalationCountdownText.textContent = `${i18n.t('escStage2In')} (${remSec}s)`;
+  } else if (stage === ESCALATION_STAGES.SUSTAINED_VERIFYING) {
+    dom.escalationStageBadge.textContent = i18n.t('escStage2Badge');
+    const remSec = Math.ceil((primary.sustainedRemainingMs || 0) / 1000);
+    dom.escalationCountdownText.textContent = `${i18n.t('escDispatchIn')} ${remSec}s`;
+  } else if (stage === ESCALATION_STAGES.ESCALATED_DISPATCH) {
+    dom.escalationStageBadge.textContent = i18n.t('escStage3Badge');
+    dom.escalationCountdownText.textContent = primary.episodeSimulated
+      ? i18n.t('dispatchSimDryRun')
+      : i18n.t('escDispatchedNote');
+  }
+}
+
+function renderNightSustainedStatus(primary) {
+  const thresholdSec = Math.round((primary.sustainedThresholdMs || 60000) / 1000);
+  const stage = primary.escalationStage || ESCALATION_STAGES.NONE;
+  if (stage === ESCALATION_STAGES.NONE) {
+    dom.nightSustainedStatus.textContent = `${i18n.t('nightSustainedStandby')} (${thresholdSec}s)`;
+    return;
+  }
+  const sustainedSec = Math.round((primary.sustainedDurationMs || 0) / 1000);
+  dom.nightSustainedStatus.textContent = `${i18n.t('escSustainedPrefix')}: ${sustainedSec}s / ${thresholdSec}s`;
+}
+
+/* ==========================================================================
+   Telemetry, Top-5 & History Rendering
+   ========================================================================== */
+function renderTop5(list) {
+  if (!list || list.length === 0) {
+    dom.top5List.innerHTML = `<p class="empty-note">${escapeHtml(i18n.t('top5Empty'))}</p>`;
+    return;
+  }
+
+  dom.top5List.innerHTML = list
+    .map((item) => {
+      const mapped = SOUND_MAP[item.categoryName];
+      const pct = Math.min(100, Math.max(0, Math.round(item.score * 100)));
+      const tierAttr = mapped ? `data-tier="${mapped.tier}"` : '';
+      const nameCls = mapped ? 'pred-name is-mapped' : 'pred-name';
+      const labelText = mapped ? `${i18n.t(mapped.i18nKey)} (${item.categoryName})` : item.categoryName;
+
+      return `
+        <div class="pred-row">
+          <span class="${nameCls}" title="${escapeHtml(item.categoryName)}">${escapeHtml(labelText)}</span>
+          <div class="pred-bar-bg" aria-hidden="true">
+            <div class="pred-bar-fill" ${tierAttr} style="width:${pct}%"></div>
+          </div>
+          <span class="pred-score mono">${pct}%</span>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderHistory() {
+  if (appState.history.length === 0) {
+    dom.historyList.innerHTML = `<li class="empty-note">${escapeHtml(i18n.t('historyEmpty'))}</li>`;
+    return;
+  }
+
+  dom.historyList.innerHTML = appState.history
+    .map((entry) => {
+      const tier = TIERS[entry.tierId];
+      const tierName = i18n.t(tier.i18nKey);
+      const soundName = entry.i18nKey ? i18n.t(entry.i18nKey) : entry.label;
+      const timeStr = new Date(entry.timestamp).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const simTag = entry.isSimulated ? `<span class="sim-badge mono">${escapeHtml(i18n.t('simulatedTag'))}</span>` : '';
+
+      return `
+        <li class="history-item">
+          <span class="history-left">
+            <span class="tier-pill mono" data-tier="${entry.tierId}">${escapeHtml(tierName)}</span>
+            <span class="history-label">${escapeHtml(soundName)} (${Math.round(entry.score * 100)}%)</span>
+            ${simTag}
+          </span>
+          <time class="history-time mono">${timeStr}</time>
+        </li>
+      `;
+    })
+    .join('');
+}
+
+/* ==========================================================================
+   Status, Mic & Localization UI Helpers
+   ========================================================================== */
+function renderNetworkAndModelStatus() {
+  const online = navigator.onLine;
+  const { modelStatus, modelProgress, modelDetail } = appState;
+
+  dom.btnRetryModel.hidden = modelStatus !== 'error';
+
+  if (modelStatus === 'loading') {
+    dom.statusPill.setAttribute('data-status', 'loading');
+    if (modelDetail === 'model') {
+      dom.statusPillText.textContent = `${i18n.t('modelLoadingTflite')} ${modelProgress}%`;
+    } else if (modelDetail === 'init') {
+      dom.statusPillText.textContent = i18n.t('modelInitializing');
+    } else {
+      dom.statusPillText.textContent = i18n.t('modelLoadingWasm');
+    }
+    return;
+  }
+
+  if (modelStatus === 'ready') {
+    dom.statusPill.setAttribute('data-status', online ? 'ready' : 'offline');
+    dom.statusPillText.textContent = online ? i18n.t('modelReadyOnline') : i18n.t('modelReadyOffline');
+    return;
+  }
+
+  if (modelStatus === 'error') {
+    dom.statusPill.setAttribute('data-status', 'error');
+    dom.statusPillText.textContent = `${i18n.t('modelError')} (${online ? i18n.t('netOnline') : i18n.t('netOffline')})`;
+    return;
+  }
+
+  dom.statusPill.setAttribute('data-status', online ? 'loading' : 'offline');
+  dom.statusPillText.textContent = `${i18n.t('modelUnloaded')} • ${online ? i18n.t('netOnline') : i18n.t('netOffline')}`;
+}
+
+function updateMicUi(running, mode, sampleRate) {
+  dom.btnMicToggle.classList.toggle('is-active', running);
+  dom.btnMicLabel.textContent = running ? i18n.t('btnStopMic') : i18n.t('btnStartMic');
+  dom.micStatusBadge.setAttribute('data-active', String(running));
+  dom.micStatusBadge.textContent = running ? i18n.t('micActive') : i18n.t('micStandby');
+
+  if (running) {
+    dom.micErrorBanner.hidden = true;
+    dom.metricSamplerate.textContent = `${sampleRate} Hz`;
+    dom.metricDsp.textContent = mode === 'worklet' ? 'AudioWorklet' : 'ScriptProc';
+  } else {
+    dom.metricSamplerate.textContent = '-- Hz';
+    dom.metricDsp.textContent = 'Standby';
+  }
+
+  dom.btnNightMic.textContent = running ? i18n.t('btnStopMic') : i18n.t('btnStartMic');
+  dom.nightPulseDot.classList.toggle('is-listening', running);
+}
+
+function applyTranslations() {
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    const key = el.getAttribute('data-i18n');
+    el.textContent = i18n.t(key);
+  }
+  dom.btnLangToggle.setAttribute('aria-label', i18n.t('langToggleAria'));
+  dom.valWindow.textContent = `${dom.sliderWindow.value} ${i18n.t('sliderWindowUnit')}`;
+  updateMicUi(appState.micRunning, appState.captureMode, audioEngine.sampleRate);
+  updateNightWakeLockLabel();
+  renderNetworkAndModelStatus();
+  renderTop5(appState.lastTop5);
+  renderHistory();
+  if (appState.lastSnapshot) {
+    renderFsmSnapshot(appState.lastSnapshot);
+  }
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/* ==========================================================================
+   Judge Demo FSM Pipeline Simulator
+   ========================================================================== */
+const SIM_SCENARIOS = {
+  siren: [
+    { top: [{ categoryName: 'Traffic noise, roadway noise', score: 0.42 }, { categoryName: 'Siren', score: 0.28 }] },
+    { top: [{ categoryName: 'Siren', score: 0.56 }, { categoryName: 'Civil defense siren', score: 0.31 }] },
+    { top: [{ categoryName: 'Siren', score: 0.78 }, { categoryName: 'Police car (siren)', score: 0.54 }] },
+    { top: [{ categoryName: 'Siren', score: 0.86 }, { categoryName: 'Emergency vehicle', score: 0.61 }] },
+    { top: [{ categoryName: 'Siren', score: 0.74 }, { categoryName: 'Traffic noise, roadway noise', score: 0.21 }] },
+    { top: [{ categoryName: 'Siren', score: 0.33 }, { categoryName: 'Traffic noise, roadway noise', score: 0.40 }] },
+    { top: [{ categoryName: 'Traffic noise, roadway noise', score: 0.45 }, { categoryName: 'Siren', score: 0.14 }] },
+    { top: [{ categoryName: 'Silence', score: 0.62 }, { categoryName: 'Siren', score: 0.06 }] },
+  ],
+  baby: [
+    { top: [{ categoryName: 'Speech', score: 0.35 }, { categoryName: 'Baby cry, infant cry', score: 0.32 }] },
+    { top: [{ categoryName: 'Baby cry, infant cry', score: 0.64 }, { categoryName: 'Crying, sobbing', score: 0.48 }] },
+    { top: [{ categoryName: 'Baby cry, infant cry', score: 0.81 }, { categoryName: 'Crying, sobbing', score: 0.61 }] },
+    { top: [{ categoryName: 'Baby cry, infant cry', score: 0.75 }, { categoryName: 'Speech', score: 0.18 }] },
+    { top: [{ categoryName: 'Speech', score: 0.42 }, { categoryName: 'Baby cry, infant cry', score: 0.19 }] },
+    { top: [{ categoryName: 'Silence', score: 0.58 }, { categoryName: 'Baby cry, infant cry', score: 0.08 }] },
+  ],
+  knock: [
+    { top: [{ categoryName: 'Doorbell', score: 0.44 }, { categoryName: 'Ding-dong', score: 0.36 }] },
+    { top: [{ categoryName: 'Doorbell', score: 0.71 }, { categoryName: 'Knock', score: 0.42 }] },
+    { top: [{ categoryName: 'Doorbell', score: 0.83 }, { categoryName: 'Ding-dong', score: 0.67 }] },
+    { top: [{ categoryName: 'Knock', score: 0.59 }, { categoryName: 'Doorbell', score: 0.28 }] },
+    { top: [{ categoryName: 'Silence', score: 0.55 }, { categoryName: 'Doorbell', score: 0.11 }] },
+    { top: [{ categoryName: 'Silence', score: 0.68 }, { categoryName: 'Doorbell', score: 0.05 }] },
+  ],
+  spike: [
+    // Single 1-frame burst gets attenuated by moving average & rejected by VERIFYING confirmation
+    { top: [{ categoryName: 'Silence', score: 0.70 }, { categoryName: 'Siren', score: 0.05 }] },
+    { top: [{ categoryName: 'Siren', score: 0.88 }, { categoryName: 'Noise', score: 0.31 }] },
+    { top: [{ categoryName: 'Silence', score: 0.65 }, { categoryName: 'Siren', score: 0.07 }] },
+    { top: [{ categoryName: 'Silence', score: 0.74 }, { categoryName: 'Siren', score: 0.04 }] },
+    { top: [{ categoryName: 'Silence', score: 0.78 }, { categoryName: 'Siren', score: 0.02 }] },
+  ],
+  passingSiren: [
+    // ~12s passing siren (23 frames * 500ms) followed by silence -> Stage 1 & 2 stand down cleanly without dispatch
+    ...Array.from({ length: 23 }, (_, i) => ({
+      top: [
+        { categoryName: 'Siren', score: i < 2 ? 0.52 : i > 19 ? 0.50 : 0.84 },
+        { categoryName: 'Police car (siren)', score: 0.58 },
+      ],
+    })),
+    ...Array.from({ length: 10 }, () => ({
+      top: [
+        { categoryName: 'Silence', score: 0.72 },
+        { categoryName: 'Siren', score: 0.05 },
+      ],
+    })),
+  ],
+  sustained: [
+    // Pulsed indoor smoke alarm (with a 2-frame chirp gap) -> tolerates gap and reaches Stage 3
+    ...Array.from({ length: 8 }, () => ({
+      top: [
+        { categoryName: 'Smoke detector, smoke alarm', score: 0.86 },
+        { categoryName: 'Alarm', score: 0.64 },
+      ],
+    })),
+    { top: [{ categoryName: 'Silence', score: 0.60 }, { categoryName: 'Smoke detector, smoke alarm', score: 0.08 }] },
+    { top: [{ categoryName: 'Silence', score: 0.62 }, { categoryName: 'Smoke detector, smoke alarm', score: 0.06 }] },
+    ...Array.from({ length: 12 }, () => ({
+      top: [
+        { categoryName: 'Smoke detector, smoke alarm', score: 0.88 },
+        { categoryName: 'Fire alarm', score: 0.67 },
+      ],
+    })),
+  ],
+};
+
+function stopSimulation() {
+  if (appState.simTimer) {
+    clearInterval(appState.simTimer);
+    appState.simTimer = null;
+  }
+  if (appState.simRestoreConfig) {
+    fsm.setConfig(appState.simRestoreConfig);
+    appState.simRestoreConfig = null;
+  }
+  dom.btnSimStop.hidden = true;
+  dom.simStatusBanner.hidden = true;
+}
+
+function startSimulation(scenarioKey) {
+  stopSimulation();
+  fsm.reset();
+
+  const frames = SIM_SCENARIOS[scenarioKey];
+  if (!frames) return;
+
+  if (scenarioKey === 'sustained') {
+    appState.simRestoreConfig = {
+      sustainedThresholdMs: Number(dom.selectSustainedThreshold.value),
+      localAlertHoldMs: 2000,
+    };
+    // Fast-forward threshold (8s) so judges watch Stage 1 -> Stage 2 countdown -> Stage 3 escalation quickly
+    fsm.setConfig({ sustainedThresholdMs: 8000, localAlertHoldMs: 1500 });
+  } else if (scenarioKey === 'passingSiren') {
+    appState.simRestoreConfig = {
+      sustainedThresholdMs: Number(dom.selectSustainedThreshold.value),
+      localAlertHoldMs: 2000,
+    };
+    // Use 30s threshold so a 12s passing siren demonstrates automatic stand-down without escalation
+    fsm.setConfig({ sustainedThresholdMs: 30000, localAlertHoldMs: 1500 });
+  }
+
+  let idx = 0;
+  dom.btnSimStop.hidden = false;
+  dom.simStatusBanner.hidden = false;
+
+  const step = () => {
+    if (idx >= frames.length) {
+      stopSimulation();
+      return;
+    }
+    const frame = frames[idx];
+    idx += 1;
+
+    dom.metricLatency.textContent = '0.0 ms (SIM)';
+    appState.lastTop5 = frame.top;
+    renderTop5(frame.top);
+
+    const tierScores = aggregateTierScores(frame.top);
+    fsm.processFrame(tierScores, { isSimulated: true });
+  };
+
+  step();
+  appState.simTimer = setInterval(step, 500);
+}
+
+/* ==========================================================================
+   Night Guard Bedside Mode & Screen Wake Lock
+   ========================================================================== */
+function updateNightClock() {
+  const now = new Date();
+  dom.nightClockTime.textContent = now.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  dom.nightClockDate.textContent = now.toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function updateNightWakeLockLabel() {
+  if (!appState.wakeLockSupported) {
+    dom.nightWakeLockNote.textContent = i18n.t('wakeLockUnsupported');
+  } else if (appState.wakeLock) {
+    dom.nightWakeLockNote.textContent = i18n.t('wakeLockActive');
+  } else {
+    dom.nightWakeLockNote.textContent = i18n.t('wakeLockInactive');
+  }
+}
+
+async function requestWakeLock() {
+  if (!appState.wakeLockSupported) {
+    updateNightWakeLockLabel();
+    return;
+  }
+  try {
+    appState.wakeLock = await navigator.wakeLock.request('screen');
+    appState.wakeLock.addEventListener('release', () => {
+      appState.wakeLock = null;
+      updateNightWakeLockLabel();
+    });
+  } catch {
+    appState.wakeLock = null;
+  }
+  updateNightWakeLockLabel();
+}
+
+async function releaseWakeLock() {
+  if (appState.wakeLock) {
+    try {
+      await appState.wakeLock.release();
+    } catch {
+      // Ignore
+    }
+    appState.wakeLock = null;
+  }
+  updateNightWakeLockLabel();
+}
+
+async function setNightGuard(enabled) {
+  appState.nightGuard = Boolean(enabled);
+  document.body.classList.toggle('is-night-guard', appState.nightGuard);
+  dom.btnNightGuard.setAttribute('aria-pressed', String(appState.nightGuard));
+
+  if (appState.nightGuard) {
+    updateNightClock();
+    if (!appState.nightClockTimer) {
+      appState.nightClockTimer = setInterval(updateNightClock, 1000);
+    }
+    await requestWakeLock();
+    const hasAlert = document.body.classList.contains('has-active-alert');
+    dom.nightGuardPanel.hidden = hasAlert;
+  } else {
+    if (appState.nightClockTimer) {
+      clearInterval(appState.nightClockTimer);
+      appState.nightClockTimer = null;
+    }
+    dom.nightGuardPanel.hidden = true;
+    await releaseWakeLock();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && appState.nightGuard && !appState.wakeLock) {
+    requestWakeLock();
+  }
+});
+
+/* ==========================================================================
+   Privacy-Preserving Escalation Config & Webhook / Telegram Dispatch
+   ========================================================================== */
+function loadEscalationConfig() {
+  try {
+    const raw = localStorage.getItem(ESCALATION_STORAGE_KEY);
+    if (!raw) return;
+    const cfg = JSON.parse(raw);
+    if (cfg.sustainedThresholdMs) {
+      dom.selectSustainedThreshold.value = String(cfg.sustainedThresholdMs);
+      dom.selectEscalationDelay.value = String(cfg.sustainedThresholdMs);
+    }
+    if (typeof cfg.webhookUrl === 'string') dom.inputWebhookUrl.value = cfg.webhookUrl;
+    if (typeof cfg.tgToken === 'string') dom.inputTgToken.value = cfg.tgToken;
+    if (typeof cfg.tgChatId === 'string') dom.inputTgChatId.value = cfg.tgChatId;
+  } catch {
+    // Ignore malformed localStorage
+  }
+
+  fsm.setConfig({
+    sustainedThresholdMs: Number(dom.selectSustainedThreshold.value),
+  });
+}
+
+function saveEscalationConfig() {
+  const thresholdMs = Number(dom.selectSustainedThreshold.value);
+  dom.selectEscalationDelay.value = String(thresholdMs);
+
+  const cfg = {
+    sustainedThresholdMs: thresholdMs,
+    escalationDelayMs: thresholdMs,
+    webhookUrl: dom.inputWebhookUrl.value.trim(),
+    tgToken: dom.inputTgToken.value.trim(),
+    tgChatId: dom.inputTgChatId.value.trim(),
+  };
+
+  try {
+    localStorage.setItem(ESCALATION_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  if (!appState.simRestoreConfig) {
+    fsm.setConfig({
+      sustainedThresholdMs: cfg.sustainedThresholdMs,
+    });
+  }
+  if (appState.lastSnapshot) {
+    renderFsmSnapshot(appState.lastSnapshot);
+  }
+}
+
+function setDispatchStatus(message, tone = 'ok') {
+  dom.dispatchStatusMsg.hidden = !message;
+  dom.dispatchStatusMsg.textContent = message;
+  dom.dispatchStatusMsg.setAttribute('data-tone', tone);
+}
+
+async function dispatchEscalationAlert({ tierId, soundLabel, confidence, sustainedDurationMs, isTest }) {
+  const webhookUrl = dom.inputWebhookUrl.value.trim();
+  const tgToken = dom.inputTgToken.value.trim();
+  const tgChatId = dom.inputTgChatId.value.trim();
+
+  const hasWebhook = webhookUrl.length > 0;
+  const hasTelegram = tgToken.length > 0 && tgChatId.length > 0;
+
+  if (!hasWebhook && !hasTelegram) {
+    setDispatchStatus(i18n.t('dispatchNoEndpoint'), 'error');
+    return;
+  }
+
+  const timestampIso = new Date().toISOString();
+  const sustainedSec = Math.round((sustainedDurationMs || 0) / 1000);
+  const pct = Math.round((confidence || 0) * 100);
+  const prefix = isTest ? '[TEST] ' : '';
+
+  const payload = {
+    alert_label: soundLabel,
+    tier: tierId,
+    sustained_seconds: sustainedSec,
+    timestamp: timestampIso,
+    is_test: Boolean(isTest),
+    confidence_pct: pct,
+    privacy: '0_bytes_audio_transmitted',
+  };
+
+  const textSummary =
+    `${prefix}EchoSense — Stage 3 Escalation\n` +
+    `alert_label: ${soundLabel}\n` +
+    `tier: ${tierId} (${pct}%)\n` +
+    `sustained_seconds: ${sustainedSec}s\n` +
+    `timestamp: ${timestampIso}`;
+
+  const errors = [];
+
+  if (hasWebhook) {
+    try {
+      const parsed = new URL(webhookUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('Webhook URL must use https:// or http://');
+      }
+      const res = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        errors.push(`Webhook HTTP ${res.status}`);
+      }
+    } catch (err) {
+      errors.push(`Webhook: ${err?.message || 'Network/CORS error'}`);
+    }
+  }
+
+  if (hasTelegram) {
+    try {
+      const tgUrl = `https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`;
+      const res = await fetch(tgUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: tgChatId,
+          text: textSummary,
+        }),
+      });
+      if (!res.ok) {
+        errors.push(`Telegram HTTP ${res.status}`);
+      }
+    } catch (err) {
+      errors.push(`Telegram: ${err?.message || 'Network error'}`);
+    }
+  }
+
+  if (errors.length > 0) {
+    setDispatchStatus(`${i18n.t('dispatchErrorPrefix')} ${errors.join(' | ')}`, 'error');
+  } else {
+    setDispatchStatus(
+      isTest ? i18n.t('dispatchTestSuccess') : i18n.t('dispatchLiveSuccess'),
+      'ok'
+    );
+  }
+}
+
+/* ==========================================================================
+   Event Wiring
+   ========================================================================== */
+dom.btnMicToggle.addEventListener('click', toggleMicrophone);
+dom.btnNightMic.addEventListener('click', toggleMicrophone);
+
+async function toggleMicrophone() {
+  if (appState.micRunning) {
+    await audioEngine.stop();
+    fsm.reset();
+    return;
+  }
+
+  stopSimulation();
+  dom.micErrorBanner.hidden = true;
+
+  try {
+    if (aiClassifier.status !== 'ready') {
+      await aiClassifier.init();
+    }
+    await audioEngine.start();
+  } catch (err) {
+    if (aiClassifier.status === 'error') {
+      dom.micErrorBanner.textContent = `${i18n.t('modelError')}: ${err?.message || ''}`;
+      dom.micErrorBanner.hidden = false;
+    }
+  }
+}
+
+dom.btnNightGuard.addEventListener('click', () => setNightGuard(!appState.nightGuard));
+dom.btnNightExit.addEventListener('click', () => setNightGuard(false));
+
+dom.btnRetryModel.addEventListener('click', () => {
+  aiClassifier.init().catch(() => {});
+});
+
+dom.btnLangToggle.addEventListener('click', () => {
+  i18n.setLang(i18n.lang === 'en' ? 'my' : 'en');
+  applyTranslations();
+});
+
+dom.btnAcknowledge.addEventListener('click', () => {
+  fsm.dismiss();
+  updateSafeFlash(null, false);
+});
+
+dom.toggleSafeFlash.addEventListener('change', () => {
+  if (!dom.toggleSafeFlash.checked) {
+    updateSafeFlash(null, false);
+  } else if (appState.lastSnapshot?.primary?.state === FSM_STATES.ALERT_ACTIVE) {
+    updateSafeFlash(appState.lastSnapshot.primary.tierId, true);
+  }
+});
+
+dom.btnClearHistory.addEventListener('click', () => {
+  appState.history = [];
+  renderHistory();
+});
+
+// DSP & FSM Tuning Sliders
+dom.sliderThreshold.addEventListener('input', () => {
+  const val = Number(dom.sliderThreshold.value);
+  dom.valThreshold.textContent = val.toFixed(2);
+  fsm.setConfig({ baseThreshold: val });
+});
+
+dom.sliderWindow.addEventListener('input', () => {
+  const val = Number(dom.sliderWindow.value);
+  dom.valWindow.textContent = `${val} ${i18n.t('sliderWindowUnit')}`;
+  fsm.setConfig({ windowSize: val });
+});
+
+dom.sliderCooldown.addEventListener('input', () => {
+  const val = Number(dom.sliderCooldown.value);
+  dom.valCooldown.textContent = `${val.toFixed(1)}s`;
+  fsm.setConfig({ cooldownMs: Math.round(val * 1000) });
+});
+
+function syncTierToggles() {
+  fsm.setConfig({
+    enabledTiers: {
+      CRITICAL: dom.toggleCritical.checked,
+      WARNING: dom.toggleWarning.checked,
+      INFO: dom.toggleInfo.checked,
+    },
+  });
+}
+
+dom.toggleCritical.addEventListener('change', syncTierToggles);
+dom.toggleWarning.addEventListener('change', syncTierToggles);
+dom.toggleInfo.addEventListener('change', syncTierToggles);
+
+// Judge Demo Lab: Synthesizer
+dom.btnSynthSiren.addEventListener('click', () => audioEngine.playSynthTest('siren'));
+dom.btnSynthSmoke.addEventListener('click', () => audioEngine.playSynthTest('smoke'));
+dom.btnSynthKnock.addEventListener('click', () => audioEngine.playSynthTest('knock'));
+dom.btnSynthStop.addEventListener('click', () => audioEngine.stopSynth());
+
+// Judge Demo Lab: FSM Simulator
+dom.btnSimSiren.addEventListener('click', () => startSimulation('siren'));
+dom.btnSimBaby.addEventListener('click', () => startSimulation('baby'));
+dom.btnSimKnock.addEventListener('click', () => startSimulation('knock'));
+dom.btnSimSpike.addEventListener('click', () => startSimulation('spike'));
+dom.btnSimPassingSiren.addEventListener('click', () => startSimulation('passingSiren'));
+dom.btnSimSustained.addEventListener('click', () => startSimulation('sustained'));
+dom.btnSimStop.addEventListener('click', () => stopSimulation());
+
+// Escalation Configuration & Test Dispatch
+dom.selectSustainedThreshold.addEventListener('change', saveEscalationConfig);
+dom.selectEscalationDelay.addEventListener('change', saveEscalationConfig);
+dom.inputWebhookUrl.addEventListener('change', saveEscalationConfig);
+dom.inputTgToken.addEventListener('change', saveEscalationConfig);
+dom.inputTgChatId.addEventListener('change', saveEscalationConfig);
+
+dom.btnTestDispatch.addEventListener('click', async () => {
+  saveEscalationConfig();
+  await dispatchEscalationAlert({
+    tierId: 'CRITICAL',
+    soundLabel: 'Smoke detector, smoke alarm (Test)',
+    confidence: 0.92,
+    sustainedDurationMs: Number(dom.selectSustainedThreshold.value),
+    isTest: true,
+  });
+});
+
+dom.btnClearEscalation.addEventListener('click', () => {
+  dom.inputWebhookUrl.value = '';
+  dom.inputTgToken.value = '';
+  dom.inputTgChatId.value = '';
+  saveEscalationConfig();
+  setDispatchStatus(i18n.t('dispatchCleared'), 'ok');
+});
+
+// Responsible AI Native Modal + closedby="any" fallback (Modern Web Guidance)
+dom.btnRaiOpen.addEventListener('click', () => {
+  if (!dom.raiModal.open) {
+    dom.raiModal.showModal();
+  }
+});
+
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const isOutside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  let pressedOutside = false;
+  dom.raiModal.addEventListener('pointerdown', (e) => {
+    pressedOutside = isOutside(e, dom.raiModal);
+  });
+  dom.raiModal.addEventListener('pointerup', (e) => {
+    if (pressedOutside && isOutside(e, dom.raiModal)) {
+      dom.raiModal.close();
+    }
+  });
+}
+
+// Network status listeners
+window.addEventListener('online', renderNetworkAndModelStatus);
+window.addEventListener('offline', renderNetworkAndModelStatus);
+
+// PWA Install & Cross-Browser Fallback Logic
+function isStandaloneInstalled() {
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function syncInstallButtonVisibility() {
+  dom.installAppBtn.hidden = isStandaloneInstalled();
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  syncInstallButtonVisibility();
+});
+
+dom.installAppBtn.addEventListener('click', async () => {
+  if (deferredPrompt) {
+    try {
+      await deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      if (outcome === 'accepted') {
+        dom.installAppBtn.hidden = true;
+        dom.installStatusBanner.hidden = true;
+      }
+    } catch {
+      deferredPrompt = null;
+      dom.installStatusBanner.hidden = false;
+    }
+    return;
+  }
+
+  dom.installStatusText.textContent = i18n.t('installManualGuide');
+  dom.installStatusBanner.hidden = false;
+});
+
+dom.installBannerCloseBtn.addEventListener('click', () => {
+  dom.installStatusBanner.hidden = true;
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredPrompt = null;
+  dom.installAppBtn.hidden = true;
+  dom.installStatusBanner.hidden = true;
+});
+
+const standaloneMedia = window.matchMedia('(display-mode: standalone)');
+if (typeof standaloneMedia.addEventListener === 'function') {
+  standaloneMedia.addEventListener('change', syncInstallButtonVisibility);
+}
+
+// Periodic cooldown timer ticker
+setInterval(() => fsm.tick(), 250);
+
+// Initial render + Escalation Config + Model Preload + Service Worker Registration
+syncInstallButtonVisibility();
+loadEscalationConfig();
+updateNightWakeLockLabel();
+renderFsmSnapshot(fsm.getSnapshot());
+renderNetworkAndModelStatus();
+aiClassifier.init().catch(() => {});
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.warn('[PWA] Service Worker registration skipped:', err);
+    });
+  });
+}
