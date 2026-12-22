@@ -152,7 +152,12 @@
               <span id="escalation-stage-badge" class="escalation-badge mono">STAGE 1 • LOCAL_ALERT</span>
               <span id="escalation-sustained-text" class="mono">Sustained: 0s</span>
             </div>
-            <div id="escalation-countdown-text" class="escalation-countdown mono"></div>
+            <div class="escalation-right">
+              <div id="escalation-countdown-text" class="escalation-countdown mono"></div>
+              <button id="btn-tester-escalate-now" type="button" class="btn btn-xs btn-tester-skip" data-i18n="btnTesterEscalateNow" hidden>
+                Send Now (Tester)
+              </button>
+            </div>
           </div>
 
           <div id="mic-error-banner" class="inline-alert" role="alert" hidden></div>
@@ -309,24 +314,13 @@
         <div class="drawer-content escalation-grid">
           <div class="escalation-col">
             <div class="control-group">
-              <label for="select-sustained-threshold" data-i18n="sustainedThresholdLabel">Escalation Delay Threshold (Stage 2 → 3)</label>
-              <select id="select-sustained-threshold" class="select-input">
-                <option value="30000" data-i18n="dur30s">30 seconds (Test mode)</option>
-                <option value="60000" selected data-i18n="dur60s">1 minute (Recommended)</option>
-                <option value="180000" data-i18n="dur180s">3 minutes</option>
-                <option value="300000" data-i18n="dur300s">5 minutes</option>
+              <label for="escalation-delay" data-i18n="sustainedThresholdLabel">Escalation Delay Threshold (Stage 2 → 3)</label>
+              <select id="escalation-delay" class="select-input">
+                <option value="120" data-i18n="dur120s">2 minutes (120s)</option>
+                <option value="180" selected data-i18n="dur180s">3 minutes (180s • Default)</option>
+                <option value="300" data-i18n="dur300s">5 minutes (300s)</option>
               </select>
               <p class="control-hint" data-i18n="sustainedThresholdHint">Ignores passing sirens (&lt;25s); escalates stationary indoor alarms if unacknowledged.</p>
-            </div>
-
-            <div class="control-group" hidden aria-hidden="true">
-              <label for="select-escalation-delay" data-i18n="escalationDelayLabel">Escalation Delay</label>
-              <select id="select-escalation-delay" class="select-input" tabindex="-1">
-                <option value="30000">30s</option>
-                <option value="60000" selected>1m</option>
-                <option value="180000">3m</option>
-                <option value="300000">5m</option>
-              </select>
             </div>
 
             <p class="privacy-note-box mono" data-i18n="escalationPrivacyNote">
@@ -424,9 +418,9 @@
             <div class="control-group">
               <div class="control-header">
                 <label for="slider-cooldown" data-i18n="sliderCooldownLabel">Cooldown Hold Duration</label>
-                <span id="val-cooldown" class="mono control-val">2.5s</span>
+                <span id="val-cooldown" class="mono control-val">2.0s</span>
               </div>
-              <input id="slider-cooldown" type="range" min="1.0" max="6.0" step="0.5" value="2.5" aria-describedby="hint-cooldown">
+              <input id="slider-cooldown" type="range" min="1.0" max="6.0" step="0.5" value="2.0" aria-describedby="hint-cooldown">
               <p id="hint-cooldown" class="control-hint" data-i18n="sliderCooldownHint">Minimum quiet hold time after an alert clears before re-arming.</p>
             </div>
           </div>

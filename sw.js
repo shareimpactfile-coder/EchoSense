@@ -3,8 +3,8 @@
  * Cache-first app shell + runtime caching for @mediapipe/tasks-audio@0.10.14 WASM & yamnet.tflite.
  */
 
-const SHELL_CACHE = 'aar-shell-v9';
-const AI_RUNTIME_CACHE = 'aar-ai-runtime-v9';
+const SHELL_CACHE = 'aar-shell-v10';
+const AI_RUNTIME_CACHE = 'aar-ai-runtime-v10';
 
 const APP_SHELL_ASSETS = [
   './',

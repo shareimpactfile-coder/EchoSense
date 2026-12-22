@@ -3,7 +3,7 @@
  * Separates probabilistic AI inference from safety actuation to prevent flicker and false alarms.
  *
  * States per tier:
- *   IDLE -> VERIFYING -> ALERT_ACTIVE -> COOLDOWN -> IDLE
+ *   IDLE -> VERIFYING -> ALERT_ACTIVE (3.5s hold grace / 4.0s silence clear) -> COOLDOWN (2.0s) -> IDLE
  */
 
 import { TIERS, TIER_ORDER, lookupSound } from './soundMap.js';
@@ -22,6 +22,8 @@ export const ESCALATION_STAGES = Object.freeze({
   ESCALATED_DISPATCH: 'ESCALATED_DISPATCH',
 });
 
+const DEFAULT_ESCALATABLE_TIERS = new Set(['CRITICAL', 'WARNING']);
+
 function clamp(val, min, max) {
   return Math.min(max, Math.max(min, val));
 }
@@ -29,12 +31,14 @@ function clamp(val, min, max) {
 export class AlertFSM {
   /**
    * @param {Object} [options]
-   * @param {number} [options.baseThreshold=0.45] Base upper Schmitt trigger threshold for CRITICAL
+   * @param {number} [options.baseThreshold=0.32] Base upper Schmitt trigger threshold
    * @param {number} [options.windowSize=3] Moving-average sliding window length (1-5 frames)
-   * @param {number} [options.cooldownMs=2500] Cooldown hold duration in milliseconds
+   * @param {number} [options.cooldownMs=2000] Cooldown hold duration in milliseconds after silence/acknowledge
+   * @param {number} [options.holdGraceMs=3500] Minimum acoustic hold-grace window keeping ALERT_ACTIVE locked across siren/chirp dips
+   * @param {number} [options.silenceClearMs=4000] Continuous silence required to clear ALERT_ACTIVE automatically
    * @param {number} [options.localAlertHoldMs=2000] Initial Stage 1 local alert window before Stage 2 countdown
-   * @param {number} [options.sustainedThresholdMs=60000] Sustained alarm duration before Stage 3 dispatch (30s/60s/180s/300s)
-   * @param {number} [options.episodeGapResetMs=3500] Continuous IDLE silence before resetting sustained episode
+   * @param {number} [options.sustainedThresholdMs=180000] Sustained alarm duration before Stage 3 dispatch (120s/180s/300s or 10s test)
+   * @param {number} [options.episodeGapResetMs=4000] Continuous IDLE silence before resetting sustained episode
    * @param {Object} [options.enabledTiers] Per-tier enable flags
    * @param {Function} [options.onTransition] Callback({ tierId, from, to, label, smoothedScore, rawScore, isSimulated, timestamp })
    * @param {Function} [options.onEscalation] Callback({ tierId, fromStage, toStage, label, i18nKey, icon, smoothedScore, sustainedDurationMs, isSimulated, timestamp })
@@ -44,14 +48,19 @@ export class AlertFSM {
     this.baseThreshold = options.baseThreshold ?? TIERS.CRITICAL.upperThreshold;
     this.confirmFramesOverride = options.confirmFramesOverride ?? null;
     this.windowSize = clamp(Math.round(options.windowSize ?? 3), 1, 5);
-    this.cooldownMs = clamp(options.cooldownMs ?? 2500, 500, 10000);
+    this.cooldownMs = clamp(options.cooldownMs ?? 2000, 500, 10000);
+    this.holdGraceMs = clamp(options.holdGraceMs ?? 3500, 1000, 15000);
+    this.silenceClearMs = Math.max(
+      this.holdGraceMs,
+      clamp(options.silenceClearMs ?? 4000, 1500, 30000)
+    );
     this.localAlertHoldMs = clamp(options.localAlertHoldMs ?? 2000, 0, 10000);
     this.sustainedThresholdMs = clamp(
-      options.sustainedThresholdMs ?? options.escalationDelayMs ?? 60000,
+      options.sustainedThresholdMs ?? options.escalationDelayMs ?? 180000,
       2000,
       600000
     );
-    this.episodeGapResetMs = clamp(options.episodeGapResetMs ?? 3500, 1000, 60000);
+    this.episodeGapResetMs = clamp(options.episodeGapResetMs ?? 4000, 1000, 60000);
     this.enabledTiers = {
       CRITICAL: true,
       WARNING: true,
@@ -81,7 +90,9 @@ export class AlertFSM {
       activeIcon: 'radar',
       activeI18nKey: null,
       cooldownUntil: 0,
+      cooldownReason: null, // 'silence' | 'ack'
       activatedAt: 0,
+      silentSince: 0,
       lastUpdated: 0,
       isSimulated: false,
       // Sustained-duration escalation state
@@ -120,6 +131,8 @@ export class AlertFSM {
     confirmFramesOverride,
     windowSize,
     cooldownMs,
+    holdGraceMs,
+    silenceClearMs,
     localAlertHoldMs,
     sustainedThresholdMs,
     escalationDelayMs,
@@ -144,6 +157,12 @@ export class AlertFSM {
     }
     if (typeof cooldownMs === 'number' && !Number.isNaN(cooldownMs)) {
       this.cooldownMs = clamp(cooldownMs, 500, 10000);
+    }
+    if (typeof holdGraceMs === 'number' && !Number.isNaN(holdGraceMs)) {
+      this.holdGraceMs = clamp(holdGraceMs, 1000, 15000);
+    }
+    if (typeof silenceClearMs === 'number' && !Number.isNaN(silenceClearMs)) {
+      this.silenceClearMs = Math.max(this.holdGraceMs, clamp(silenceClearMs, 1500, 30000));
     }
     if (typeof localAlertHoldMs === 'number' && !Number.isNaN(localAlertHoldMs)) {
       this.localAlertHoldMs = clamp(localAlertHoldMs, 0, 10000);
@@ -217,6 +236,7 @@ export class AlertFSM {
           if (ch.smoothedScore >= upper) {
             ch.verifyCount = 1;
             ch.isSimulated = isSimulated;
+            ch.silentSince = 0;
             if (confirmFrames <= 1) {
               ch.state = FSM_STATES.ALERT_ACTIVE;
               ch.activatedAt = now;
@@ -231,6 +251,7 @@ export class AlertFSM {
           if (ch.smoothedScore >= upper) {
             ch.verifyCount += 1;
             ch.isSimulated = isSimulated;
+            ch.silentSince = 0;
             if (ch.verifyCount >= confirmFrames) {
               ch.state = FSM_STATES.ALERT_ACTIVE;
               ch.activatedAt = now;
@@ -248,14 +269,46 @@ export class AlertFSM {
         }
 
         case FSM_STATES.ALERT_ACTIVE: {
-          if (ch.smoothedScore < lower) {
-            ch.state = FSM_STATES.COOLDOWN;
-            ch.cooldownUntil = now + this.cooldownMs;
+          // Hold-grace window (3.5s) + 4.0s complete silence requirement:
+          // Keep ALERT_ACTIVE locked across brief dips between siren wails or alarm chirps.
+          const signalStillActive = ch.smoothedScore >= lower || ch.rawScore >= lower;
+          if (signalStillActive) {
+            ch.silentSince = 0;
+          } else {
+            if (ch.silentSince === 0) {
+              ch.silentSince = now;
+            }
+            const silentElapsed = now - ch.silentSince;
+            const clearAfterMs = Math.max(this.holdGraceMs, this.silenceClearMs);
+            if (silentElapsed >= clearAfterMs) {
+              ch.state = FSM_STATES.COOLDOWN;
+              ch.cooldownUntil = now + this.cooldownMs;
+              ch.cooldownReason = 'silence';
+              ch.silentSince = 0;
+            }
           }
           break;
         }
 
         case FSM_STATES.COOLDOWN: {
+          // If cooldown followed natural silence (not manual "I'm Safe"), allow subsequent
+          // emergency sounds to re-trigger immediately without waiting or reopening the app.
+          if (ch.cooldownReason !== 'ack' && ch.smoothedScore >= upper) {
+            ch.cooldownUntil = 0;
+            ch.cooldownReason = null;
+            ch.silentSince = 0;
+            ch.isSimulated = isSimulated;
+            if (confirmFrames <= 1) {
+              ch.state = FSM_STATES.ALERT_ACTIVE;
+              ch.activatedAt = now;
+              ch.verifyCount = 1;
+            } else {
+              ch.state = FSM_STATES.VERIFYING;
+              ch.verifyCount = 1;
+            }
+            break;
+          }
+
           if (now >= ch.cooldownUntil) {
             ch.state = FSM_STATES.IDLE;
             ch.verifyCount = 0;
@@ -263,6 +316,8 @@ export class AlertFSM {
             ch.activeIcon = 'radar';
             ch.activeI18nKey = null;
             ch.cooldownUntil = 0;
+            ch.cooldownReason = null;
+            ch.silentSince = 0;
             ch.isSimulated = false;
           }
           break;
@@ -271,6 +326,9 @@ export class AlertFSM {
 
       if (ch.state !== prevState) {
         this._emitTransition(tierId, prevState, ch.state, ch, now);
+        if (ch.state === FSM_STATES.COOLDOWN && prevState === FSM_STATES.ALERT_ACTIVE) {
+          this._resetEscalationEpisode(ch, now);
+        }
       }
 
       this._updateEscalation(ch, now);
@@ -289,6 +347,7 @@ export class AlertFSM {
    */
   _updateEscalation(ch, now) {
     const prevStage = ch.escalationStage;
+    const canAutoEscalate = DEFAULT_ESCALATABLE_TIERS.has(ch.tierId);
 
     if (ch.state === FSM_STATES.ALERT_ACTIVE) {
       if (ch.episodeStartAt === 0) {
@@ -310,18 +369,20 @@ export class AlertFSM {
     } else if (ch.escalationStage !== ESCALATION_STAGES.NONE) {
       if (ch.state === FSM_STATES.IDLE) {
         if (ch.idleSince === 0) ch.idleSince = now;
-        // Tolerate brief 1-2s chirp gaps; reset once continuous IDLE exceeds episodeGapResetMs
         if (now - ch.idleSince >= this.episodeGapResetMs) {
           this._resetEscalationEpisode(ch, now);
           return false;
         }
-      } else {
-        ch.idleSince = 0;
+      } else if (ch.state === FSM_STATES.COOLDOWN) {
+        // Cooldown is entered only after 4.0s complete silence or manual acknowledge().
+        this._resetEscalationEpisode(ch, now);
+        return false;
       }
       ch.sustainedDurationMs = Math.max(0, now - ch.episodeStartAt);
     }
 
     if (
+      canAutoEscalate &&
       ch.escalationStage === ESCALATION_STAGES.LOCAL_ALERT &&
       ch.sustainedDurationMs >= this.localAlertHoldMs &&
       ch.sustainedDurationMs < this.sustainedThresholdMs
@@ -330,6 +391,7 @@ export class AlertFSM {
     }
 
     if (
+      canAutoEscalate &&
       !ch.dispatchedThisIncident &&
       (ch.escalationStage === ESCALATION_STAGES.LOCAL_ALERT ||
         ch.escalationStage === ESCALATION_STAGES.SUSTAINED_VERIFYING) &&
@@ -365,13 +427,31 @@ export class AlertFSM {
   }
 
   /**
-   * Advance cooldown and sustained-duration escalation timers between audio frames.
+   * Advance silence hold-grace, cooldown, and sustained-duration timers between audio frames.
    */
   tick(now = Date.now()) {
     let changed = false;
+    const clearAfterMs = Math.max(this.holdGraceMs, this.silenceClearMs);
+
     for (const tierId of TIER_ORDER) {
       const ch = this.channels[tierId];
-      if (ch.state === FSM_STATES.COOLDOWN && now >= ch.cooldownUntil) {
+
+      // Handle stopped/ended audio streams while ALERT_ACTIVE is still locked
+      if (ch.state === FSM_STATES.ALERT_ACTIVE) {
+        if (ch.silentSince === 0 && ch.lastUpdated > 0 && now - ch.lastUpdated >= 750) {
+          ch.silentSince = ch.lastUpdated;
+        }
+        if (ch.silentSince > 0 && now - ch.silentSince >= clearAfterMs) {
+          const prev = ch.state;
+          ch.state = FSM_STATES.COOLDOWN;
+          ch.cooldownUntil = now + this.cooldownMs;
+          ch.cooldownReason = 'silence';
+          ch.silentSince = 0;
+          changed = true;
+          this._emitTransition(tierId, prev, FSM_STATES.COOLDOWN, ch, now);
+          this._resetEscalationEpisode(ch, now);
+        }
+      } else if (ch.state === FSM_STATES.COOLDOWN && now >= ch.cooldownUntil) {
         const prev = ch.state;
         ch.state = FSM_STATES.IDLE;
         ch.verifyCount = 0;
@@ -379,6 +459,8 @@ export class AlertFSM {
         ch.activeIcon = 'radar';
         ch.activeI18nKey = null;
         ch.cooldownUntil = 0;
+        ch.cooldownReason = null;
+        ch.silentSince = 0;
         ch.isSimulated = false;
         changed = true;
         this._emitTransition(tierId, prev, FSM_STATES.IDLE, ch, now);
@@ -399,9 +481,44 @@ export class AlertFSM {
   }
 
   /**
-   * Manually acknowledge/dismiss an active alert or escalation countdown ("I'm Safe").
+   * Immediately trigger Stage 3 (ESCALATED_DISPATCH) for the currently active alert.
+   * Used by the one-click "Send Now (Tester)" button without waiting 2-3 minutes.
    */
-  dismiss(tierId = null, now = Date.now()) {
+  escalateNow(tierId = null, now = Date.now()) {
+    const candidates = tierId ? [this.channels[tierId]].filter(Boolean) : TIER_ORDER.map((id) => this.channels[id]);
+    const target = candidates.find(
+      (ch) =>
+        !ch.dispatchedThisIncident &&
+        (ch.state === FSM_STATES.ALERT_ACTIVE ||
+          ch.state === FSM_STATES.VERIFYING ||
+          ch.escalationStage === ESCALATION_STAGES.LOCAL_ALERT ||
+          ch.escalationStage === ESCALATION_STAGES.SUSTAINED_VERIFYING)
+    );
+    if (!target) return false;
+
+    const prevStage = target.escalationStage;
+    if (target.episodeStartAt === 0) {
+      target.episodeStartAt = target.activatedAt || now;
+    }
+    target.sustainedDurationMs = Math.max(0, now - target.episodeStartAt);
+    target.episodeLabel = target.episodeLabel || target.activeLabel || target.tierId;
+    target.episodeIcon = target.episodeIcon || target.activeIcon || 'alert';
+    target.episodeI18nKey = target.episodeI18nKey || target.activeI18nKey;
+    target.episodeScore = Math.max(target.episodeScore, target.smoothedScore, target.rawScore);
+    target.escalationStage = ESCALATION_STAGES.ESCALATED_DISPATCH;
+    target.dispatchedThisIncident = true;
+
+    this._emitEscalation(target, prevStage, ESCALATION_STAGES.ESCALATED_DISPATCH, now);
+    if (this.onUpdate) {
+      this.onUpdate(this.getSnapshot(now));
+    }
+    return true;
+  }
+
+  /**
+   * Explicitly acknowledge and clear any active alert / escalation countdown ("I'm Safe").
+   */
+  acknowledge(tierId = null, now = Date.now()) {
     const targets = tierId ? [tierId] : TIER_ORDER;
     let changed = false;
 
@@ -416,6 +533,8 @@ export class AlertFSM {
         const prev = ch.state;
         ch.state = FSM_STATES.COOLDOWN;
         ch.cooldownUntil = now + this.cooldownMs;
+        ch.cooldownReason = 'ack';
+        ch.silentSince = 0;
         ch.verifyCount = 0;
         ch.window = [];
         ch.smoothedScore = 0;
@@ -428,6 +547,13 @@ export class AlertFSM {
     if (changed && this.onUpdate) {
       this.onUpdate(this.getSnapshot(now));
     }
+  }
+
+  /**
+   * Alias for acknowledge() preserving backward compatibility.
+   */
+  dismiss(tierId = null, now = Date.now()) {
+    this.acknowledge(tierId, now);
   }
 
   /**
@@ -499,12 +625,18 @@ export class AlertFSM {
         ch.escalationStage === ESCALATION_STAGES.SUSTAINED_VERIFYING
           ? Math.max(0, this.sustainedThresholdMs - ch.sustainedDurationMs)
           : 0;
+      const clearAfterMs = Math.max(this.holdGraceMs, this.silenceClearMs);
+      const silenceRemainingMs =
+        ch.state === FSM_STATES.ALERT_ACTIVE && ch.silentSince > 0
+          ? Math.max(0, clearAfterMs - (now - ch.silentSince))
+          : 0;
 
       const copy = {
         ...ch,
         thresholds,
         cooldownRemainingMs:
           ch.state === FSM_STATES.COOLDOWN ? Math.max(0, ch.cooldownUntil - now) : 0,
+        silenceRemainingMs,
         sustainedRemainingMs,
         dispatchRemainingMs: sustainedRemainingMs,
         sustainedThresholdMs: this.sustainedThresholdMs,
@@ -531,6 +663,8 @@ export class AlertFSM {
       windowSize: this.windowSize,
       baseThreshold: this.baseThreshold,
       cooldownMs: this.cooldownMs,
+      holdGraceMs: this.holdGraceMs,
+      silenceClearMs: this.silenceClearMs,
       sustainedThresholdMs: this.sustainedThresholdMs,
       localAlertHoldMs: this.localAlertHoldMs,
     };

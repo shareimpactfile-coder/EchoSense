@@ -56,6 +56,7 @@ const dom = {
   escalationStageBadge: document.getElementById('escalation-stage-badge'),
   escalationSustainedText: document.getElementById('escalation-sustained-text'),
   escalationCountdownText: document.getElementById('escalation-countdown-text'),
+  btnTesterEscalateNow: document.getElementById('btn-tester-escalate-now'),
   micErrorBanner: document.getElementById('mic-error-banner'),
   toggleSafeFlash: document.getElementById('toggle-safe-flash'),
   btnAcknowledge: document.getElementById('btn-acknowledge'),
@@ -84,8 +85,7 @@ const dom = {
   toggleWarning: document.getElementById('toggle-tier-warning'),
   toggleInfo: document.getElementById('toggle-tier-info'),
 
-  selectSustainedThreshold: document.getElementById('select-sustained-threshold'),
-  selectEscalationDelay: document.getElementById('select-escalation-delay'),
+  escalationDelay: document.getElementById('escalation-delay'),
   inputWebhookUrl: document.getElementById('input-webhook-url'),
   inputTgToken: document.getElementById('input-tg-token'),
   inputTgChatId: document.getElementById('input-tg-chatid'),
@@ -122,6 +122,8 @@ const appState = {
   modelDetail: '',
   micRunning: false,
   liveTestBoost: false,
+  userEscalationDelaySec: 180,
+  lastDispatchHeroNote: '',
   captureMode: 'idle',
   rafId: null,
   history: [],
@@ -176,10 +178,12 @@ const spectrogram = new SpectrogramRenderer(dom.spectrogramCanvas, { maxFreqHz: 
 const fsm = new AlertFSM({
   baseThreshold: 0.32,
   windowSize: 3,
-  cooldownMs: 2500,
+  cooldownMs: 2000,
+  holdGraceMs: 3500,
+  silenceClearMs: 4000,
   localAlertHoldMs: 2000,
-  sustainedThresholdMs: 60000,
-  episodeGapResetMs: 3500,
+  sustainedThresholdMs: 180000,
+  episodeGapResetMs: 4000,
   onTransition: handleFsmTransition,
   onEscalation: handleFsmEscalation,
   onUpdate: renderFsmSnapshot,
@@ -278,6 +282,7 @@ function handleFsmTransition(event) {
   const tier = TIERS[tierId];
 
   if (to === FSM_STATES.ALERT_ACTIVE) {
+    appState.lastDispatchHeroNote = '';
     const displaySound = i18nKey ? i18n.t(i18nKey) : label || i18n.t(tier.i18nKey);
     const tierName = i18n.t(tier.i18nKey);
 
@@ -458,14 +463,21 @@ function renderEscalationBar(primary) {
   if (stage === ESCALATION_STAGES.NONE) {
     dom.heroEscalationBar.hidden = true;
     dom.heroEscalationBar.removeAttribute('data-stage');
+    dom.btnTesterEscalateNow.hidden = true;
     return;
   }
 
   dom.heroEscalationBar.hidden = false;
   dom.heroEscalationBar.setAttribute('data-stage', stage);
   const sustainedSec = Math.round((primary.sustainedDurationMs || 0) / 1000);
-  const thresholdSec = Math.round((primary.sustainedThresholdMs || 60000) / 1000);
-  dom.escalationSustainedText.textContent = `${i18n.t('escSustainedPrefix')}: ${sustainedSec}s / ${thresholdSec}s`;
+  const thresholdSec = Math.round((primary.sustainedThresholdMs || 180000) / 1000);
+  const modeSuffix = appState.liveTestBoost ? ` • ${i18n.t('escTestWindowTag')}` : '';
+  dom.escalationSustainedText.textContent = `${i18n.t('escSustainedPrefix')}: ${sustainedSec}s / ${thresholdSec}s${modeSuffix}`;
+
+  const canSkipToDispatch =
+    stage === ESCALATION_STAGES.LOCAL_ALERT ||
+    stage === ESCALATION_STAGES.SUSTAINED_VERIFYING;
+  dom.btnTesterEscalateNow.hidden = !canSkipToDispatch;
 
   if (stage === ESCALATION_STAGES.LOCAL_ALERT) {
     dom.escalationStageBadge.textContent = i18n.t('escStage1Badge');
@@ -477,14 +489,14 @@ function renderEscalationBar(primary) {
     dom.escalationCountdownText.textContent = `${i18n.t('escDispatchIn')} ${remSec}s`;
   } else if (stage === ESCALATION_STAGES.ESCALATED_DISPATCH) {
     dom.escalationStageBadge.textContent = i18n.t('escStage3Badge');
-    dom.escalationCountdownText.textContent = primary.episodeSimulated
-      ? i18n.t('dispatchSimDryRun')
-      : i18n.t('escDispatchedNote');
+    dom.escalationCountdownText.textContent =
+      appState.lastDispatchHeroNote ||
+      (primary.episodeSimulated ? i18n.t('dispatchSimDryRun') : i18n.t('escDispatchedNote'));
   }
 }
 
 function renderNightSustainedStatus(primary) {
-  const thresholdSec = Math.round((primary.sustainedThresholdMs || 60000) / 1000);
+  const thresholdSec = Math.round((primary.sustainedThresholdMs || 180000) / 1000);
   const stage = primary.escalationStage || ESCALATION_STAGES.NONE;
   if (stage === ESCALATION_STAGES.NONE) {
     dom.nightSustainedStatus.textContent = `${i18n.t('nightSustainedStandby')} (${thresholdSec}s)`;
@@ -765,34 +777,48 @@ document.addEventListener('visibilitychange', () => {
 /* ==========================================================================
    Privacy-Preserving Escalation Config & Webhook / Telegram Dispatch
    ========================================================================== */
+const ALLOWED_ESCALATION_SEC = new Set([120, 180, 300]);
+
 function loadEscalationConfig() {
+  let delaySec = 180;
   try {
     const raw = localStorage.getItem(ESCALATION_STORAGE_KEY);
-    if (!raw) return;
-    const cfg = JSON.parse(raw);
-    if (cfg.sustainedThresholdMs) {
-      dom.selectSustainedThreshold.value = String(cfg.sustainedThresholdMs);
-      dom.selectEscalationDelay.value = String(cfg.sustainedThresholdMs);
+    if (raw) {
+      const cfg = JSON.parse(raw);
+      const savedSec = Number(cfg.escalationDelaySec);
+      const legacySec = Math.round(Number(cfg.sustainedThresholdMs) / 1000);
+      if (ALLOWED_ESCALATION_SEC.has(savedSec)) {
+        delaySec = savedSec;
+      } else if (ALLOWED_ESCALATION_SEC.has(legacySec)) {
+        delaySec = legacySec;
+      }
+      if (typeof cfg.webhookUrl === 'string') dom.inputWebhookUrl.value = cfg.webhookUrl;
+      if (typeof cfg.tgToken === 'string') dom.inputTgToken.value = cfg.tgToken;
+      if (typeof cfg.tgChatId === 'string') dom.inputTgChatId.value = cfg.tgChatId;
     }
-    if (typeof cfg.webhookUrl === 'string') dom.inputWebhookUrl.value = cfg.webhookUrl;
-    if (typeof cfg.tgToken === 'string') dom.inputTgToken.value = cfg.tgToken;
-    if (typeof cfg.tgChatId === 'string') dom.inputTgChatId.value = cfg.tgChatId;
   } catch {
     // Ignore malformed localStorage
   }
 
-  fsm.setConfig({
-    sustainedThresholdMs: Number(dom.selectSustainedThreshold.value),
-  });
+  appState.userEscalationDelaySec = delaySec;
+  dom.escalationDelay.value = String(delaySec);
+  if (!appState.liveTestBoost) {
+    fsm.setConfig({
+      sustainedThresholdMs: delaySec * 1000,
+    });
+  }
 }
 
 function saveEscalationConfig() {
-  const thresholdMs = Number(dom.selectSustainedThreshold.value);
-  dom.selectEscalationDelay.value = String(thresholdMs);
+  const parsedSec = Number(dom.escalationDelay.value);
+  const delaySec = ALLOWED_ESCALATION_SEC.has(parsedSec) ? parsedSec : 180;
+  appState.userEscalationDelaySec = delaySec;
+  dom.escalationDelay.value = String(delaySec);
 
   const cfg = {
-    sustainedThresholdMs: thresholdMs,
-    escalationDelayMs: thresholdMs,
+    escalationDelaySec: delaySec,
+    sustainedThresholdMs: delaySec * 1000,
+    escalationDelayMs: delaySec * 1000,
     webhookUrl: dom.inputWebhookUrl.value.trim(),
     tgToken: dom.inputTgToken.value.trim(),
     tgChatId: dom.inputTgChatId.value.trim(),
@@ -804,9 +830,11 @@ function saveEscalationConfig() {
     // Ignore storage quota errors
   }
 
-  fsm.setConfig({
-    sustainedThresholdMs: cfg.sustainedThresholdMs,
-  });
+  if (!appState.liveTestBoost) {
+    fsm.setConfig({
+      sustainedThresholdMs: delaySec * 1000,
+    });
+  }
   if (appState.lastSnapshot) {
     renderFsmSnapshot(appState.lastSnapshot);
   }
@@ -828,6 +856,12 @@ async function dispatchEscalationAlert({ tierId, soundLabel, confidence, sustain
 
   if (!hasWebhook && !hasTelegram) {
     setDispatchStatus(i18n.t('dispatchNoEndpoint'), 'error');
+    if (!isTest) {
+      appState.lastDispatchHeroNote = i18n.t('dispatchMissingSetupHero');
+      if (appState.lastSnapshot?.primary) {
+        renderEscalationBar(appState.lastSnapshot.primary);
+      }
+    }
     return;
   }
 
@@ -894,12 +928,21 @@ async function dispatchEscalationAlert({ tierId, soundLabel, confidence, sustain
   }
 
   if (errors.length > 0) {
-    setDispatchStatus(`${i18n.t('dispatchErrorPrefix')} ${errors.join(' | ')}`, 'error');
+    const errMsg = `${i18n.t('dispatchErrorPrefix')} ${errors.join(' | ')}`;
+    setDispatchStatus(errMsg, 'error');
+    if (!isTest) {
+      appState.lastDispatchHeroNote = errMsg;
+    }
   } else {
-    setDispatchStatus(
-      isTest ? i18n.t('dispatchTestSuccess') : i18n.t('dispatchLiveSuccess'),
-      'ok'
-    );
+    const okMsg = isTest ? i18n.t('dispatchTestSuccess') : i18n.t('dispatchLiveSuccess');
+    setDispatchStatus(okMsg, 'ok');
+    if (!isTest) {
+      appState.lastDispatchHeroNote = i18n.t('escDispatchedNote');
+    }
+  }
+
+  if (!isTest && appState.lastSnapshot?.primary) {
+    renderEscalationBar(appState.lastSnapshot.primary);
   }
 }
 
@@ -939,21 +982,34 @@ function setLiveTestBoost(enabled) {
   dom.btnSpeakerVoiceTest.setAttribute('aria-pressed', String(appState.liveTestBoost));
 
   if (appState.liveTestBoost) {
+    const configuredSec = Number(dom.escalationDelay.value);
+    if (ALLOWED_ESCALATION_SEC.has(configuredSec)) {
+      appState.userEscalationDelaySec = configuredSec;
+    }
     fsm.setConfig({
       baseThreshold: 0.28,
       confirmFramesOverride: 1,
       windowSize: 1,
+      sustainedThresholdMs: 10000,
+      localAlertHoldMs: 1500,
     });
     dom.liveProofPill.hidden = false;
     dom.liveProofPill.textContent = `${i18n.t('liveProofPrefix')} • -- dB → -- dB (+0 dB AGC)`;
   } else {
+    const restoreSec = ALLOWED_ESCALATION_SEC.has(appState.userEscalationDelaySec)
+      ? appState.userEscalationDelaySec
+      : 180;
     fsm.setConfig({
       baseThreshold: Number(dom.sliderThreshold.value),
       confirmFramesOverride: null,
       windowSize: Number(dom.sliderWindow.value),
+      sustainedThresholdMs: restoreSec * 1000,
+      localAlertHoldMs: 2000,
     });
     dom.liveProofPill.hidden = true;
   }
+
+  renderFsmSnapshot(fsm.getSnapshot());
 }
 
 async function toggleMicrophone() {
@@ -1029,8 +1085,13 @@ dom.btnLangToggle.addEventListener('click', () => {
 });
 
 dom.btnAcknowledge.addEventListener('click', () => {
-  fsm.dismiss();
+  appState.lastDispatchHeroNote = '';
+  fsm.acknowledge();
   updateSafeFlash(null, false);
+});
+
+dom.btnTesterEscalateNow.addEventListener('click', () => {
+  fsm.escalateNow();
 });
 
 dom.toggleSafeFlash.addEventListener('change', () => {
@@ -1094,19 +1155,19 @@ dom.btnSynthStop.addEventListener('click', () => audioEngine.stopSynth());
 dom.btnTestAudioFile.addEventListener('click', () => runGenuineFileTest());
 
 // Escalation Configuration & Test Dispatch
-dom.selectSustainedThreshold.addEventListener('change', saveEscalationConfig);
-dom.selectEscalationDelay.addEventListener('change', saveEscalationConfig);
+dom.escalationDelay.addEventListener('change', saveEscalationConfig);
 dom.inputWebhookUrl.addEventListener('change', saveEscalationConfig);
 dom.inputTgToken.addEventListener('change', saveEscalationConfig);
 dom.inputTgChatId.addEventListener('change', saveEscalationConfig);
 
 dom.btnTestDispatch.addEventListener('click', async () => {
   saveEscalationConfig();
+  const delaySec = Number(dom.escalationDelay.value) || 180;
   await dispatchEscalationAlert({
     tierId: 'CRITICAL',
     soundLabel: 'Smoke detector, smoke alarm (Test)',
     confidence: 0.92,
-    sustainedDurationMs: Number(dom.selectSustainedThreshold.value),
+    sustainedDurationMs: delaySec * 1000,
     isTest: true,
   });
 });

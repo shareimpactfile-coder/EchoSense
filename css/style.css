@@ -746,6 +746,36 @@ body {
 .escalation-countdown { font-weight: 700; color: #fde68a; }
 .escalation-bar[data-stage="ESCALATED_DISPATCH"] .escalation-countdown { color: #fecaca; }
 
+.escalation-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-left: auto;
+}
+
+.btn-tester-skip {
+  min-block-size: 32px;
+  padding: 0.24rem 0.72rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fde68a;
+}
+
+.btn-tester-skip:hover {
+  background: rgba(245, 158, 11, 0.3);
+  border-color: var(--warning);
+  color: #ffffff;
+}
+
+.btn-tester-skip[hidden] {
+  display: none;
+}
+
 .inline-alert {
   padding: 0.6rem 0.85rem;
   border-radius: var(--radius-sm);
