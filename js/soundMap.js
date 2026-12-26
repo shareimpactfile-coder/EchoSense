@@ -26,8 +26,8 @@ export const TIERS = {
     bgTint: 'rgba(245, 158, 11, 0.14)',
     borderTint: 'rgba(245, 158, 11, 0.6)',
     vibrationPattern: [200, 100, 200], // Double-pulse
-    upperThreshold: 0.32,
-    lowerThreshold: 0.15,
+    upperThreshold: 0.22,
+    lowerThreshold: 0.10,
     confirmFrames: 2,
     i18nKey: 'tierWarning',
   },
@@ -214,10 +214,15 @@ export function lookupSound(categoryName) {
   return null;
 }
 
+const CRY_I18N_KEYS = new Set(['sndBabyCry', 'sndCrying', 'sndWhimper']);
+const CRY_SENSITIVITY_MULTIPLIER = 1.6;
+
 /**
  * Multi-class tier pooling: sums probabilities across all matching AudioSet classes
  * within the same tier (clamped to 1.0) so split predictions (e.g. Baby cry + Crying, sobbing)
  * reliably trigger detection, while keeping the highest-scoring individual class as label.
+ * Applies a 1.6x domain sensitivity multiplier (clamped to 1.0) to pooled Baby cry /
+ * Crying, sobbing / Whimper cues to compensate for phone-speaker frequency roll-off.
  * @param {Array<{categoryName: string, score: number}>} predictions
  */
 export function aggregateTierScores(predictions) {
@@ -229,20 +234,38 @@ export function aggregateTierScores(predictions) {
 
   if (!Array.isArray(predictions)) return result;
 
+  let pooledCryScore = 0;
+
   for (const item of predictions) {
     const mapped = lookupSound(item.categoryName);
     if (!mapped) continue;
 
     const val = Math.max(0, Number(item.score) || 0);
     const tierBucket = result[mapped.tier];
-    tierBucket.score = Math.min(1.0, tierBucket.score + val);
 
-    if (val > tierBucket.topScore) {
-      tierBucket.topScore = val;
-      tierBucket.label = item.categoryName;
-      tierBucket.icon = mapped.icon;
-      tierBucket.i18nKey = mapped.i18nKey;
+    if (mapped.tier === 'WARNING' && CRY_I18N_KEYS.has(mapped.i18nKey)) {
+      pooledCryScore += val;
+      const weightedVal = Math.min(1.0, val * CRY_SENSITIVITY_MULTIPLIER);
+      if (weightedVal > tierBucket.topScore) {
+        tierBucket.topScore = weightedVal;
+        tierBucket.label = item.categoryName;
+        tierBucket.icon = mapped.icon;
+        tierBucket.i18nKey = mapped.i18nKey;
+      }
+    } else {
+      tierBucket.score = Math.min(1.0, tierBucket.score + val);
+      if (val > tierBucket.topScore) {
+        tierBucket.topScore = val;
+        tierBucket.label = item.categoryName;
+        tierBucket.icon = mapped.icon;
+        tierBucket.i18nKey = mapped.i18nKey;
+      }
     }
+  }
+
+  if (pooledCryScore > 0) {
+    const boostedCryScore = Math.min(1.0, pooledCryScore * CRY_SENSITIVITY_MULTIPLIER);
+    result.WARNING.score = Math.min(1.0, result.WARNING.score + boostedCryScore);
   }
 
   return result;

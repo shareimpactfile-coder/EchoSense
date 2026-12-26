@@ -67,7 +67,7 @@ export class AIClassifier {
           baseOptions: {
             modelAssetBuffer: modelBuffer,
           },
-          maxResults: 5,
+          maxResults: 15,
           scoreThreshold: 0.01,
         });
 

@@ -95,6 +95,8 @@ export class AlertFSM {
       silentSince: 0,
       lastUpdated: 0,
       isSimulated: false,
+      rawDroppedToZero: false,
+      pendingReplacement: null,
       // Sustained-duration escalation state
       escalationStage: ESCALATION_STAGES.NONE,
       episodeStartAt: 0,
@@ -196,6 +198,9 @@ export class AlertFSM {
   processFrame(tierScores, meta = {}) {
     const now = meta.now ?? Date.now();
     const isSimulated = Boolean(meta.isSimulated);
+    const staleThreshold = 0.005; // < 0.5% displays as 0%
+    const newlyActivatedTiers = [];
+    const deferredActiveTransitions = [];
 
     for (const tierId of TIER_ORDER) {
       const ch = this.channels[tierId];
@@ -212,6 +217,19 @@ export class AlertFSM {
       const input = tierScores[tierId] || { score: 0, label: null, icon: 'radar', i18nKey: null };
       const score = clamp(Number(input.score) || 0, 0, 1);
 
+      const { upper, lower, confirmFrames } = this.getThresholds(tierId);
+      const prevState = ch.state;
+
+      const incomingMapped = input.label ? lookupSound(input.label) : null;
+      const incomingI18nKey = incomingMapped?.i18nKey || input.i18nKey || null;
+      const incomingIcon = incomingMapped?.icon || input.icon || ch.activeIcon;
+      const isDifferentSound = Boolean(
+        input.label &&
+          (incomingI18nKey && ch.activeI18nKey
+            ? incomingI18nKey !== ch.activeI18nKey
+            : input.label !== ch.activeLabel)
+      );
+
       ch.rawScore = score;
       ch.window.push(score);
       if (ch.window.length > this.windowSize) {
@@ -220,16 +238,34 @@ export class AlertFSM {
       ch.smoothedScore = ch.window.reduce((sum, v) => sum + v, 0) / ch.window.length;
       ch.lastUpdated = now;
 
-      if (input.label && score > 0.05) {
-        const mapped = lookupSound(input.label);
-        ch.activeLabel = input.label;
-        ch.activeIcon = mapped?.icon || input.icon || ch.activeIcon;
-        ch.activeI18nKey = mapped?.i18nKey || input.i18nKey || ch.activeI18nKey;
-        ch.isSimulated = isSimulated;
+      if (ch.state !== FSM_STATES.ALERT_ACTIVE) {
+        ch.rawDroppedToZero = false;
+        ch.pendingReplacement = null;
+        if (input.label && score > 0.05) {
+          ch.activeLabel = input.label;
+          ch.activeIcon = incomingIcon;
+          ch.activeI18nKey = incomingI18nKey || ch.activeI18nKey;
+          ch.isSimulated = isSimulated;
+        }
+      } else {
+        if (score < staleThreshold) {
+          ch.rawDroppedToZero = true;
+        }
+        // Preserve stale activeLabel while verifying a replacement sound so the
+        // old alert logs/resets cleanly on confirmation instead of mutating silently.
+        if (input.label && score > 0.05 && (!ch.rawDroppedToZero || !isDifferentSound)) {
+          ch.activeLabel = input.label;
+          ch.activeIcon = incomingIcon;
+          ch.activeI18nKey = incomingI18nKey || ch.activeI18nKey;
+          ch.isSimulated = isSimulated;
+          if (!isDifferentSound && score >= lower) {
+            ch.rawDroppedToZero = false;
+            ch.pendingReplacement = null;
+          }
+        }
       }
 
-      const { upper, lower, confirmFrames } = this.getThresholds(tierId);
-      const prevState = ch.state;
+      let replacedInActive = false;
 
       switch (ch.state) {
         case FSM_STATES.IDLE: {
@@ -240,6 +276,7 @@ export class AlertFSM {
             if (confirmFrames <= 1) {
               ch.state = FSM_STATES.ALERT_ACTIVE;
               ch.activatedAt = now;
+              ch.rawDroppedToZero = false;
             } else {
               ch.state = FSM_STATES.VERIFYING;
             }
@@ -255,6 +292,7 @@ export class AlertFSM {
             if (ch.verifyCount >= confirmFrames) {
               ch.state = FSM_STATES.ALERT_ACTIVE;
               ch.activatedAt = now;
+              ch.rawDroppedToZero = false;
             }
           } else if (ch.smoothedScore < lower) {
             ch.state = FSM_STATES.IDLE;
@@ -269,6 +307,52 @@ export class AlertFSM {
         }
 
         case FSM_STATES.ALERT_ACTIVE: {
+          // If the earlier active sound dropped to 0% raw confidence and a different sound
+          // on this same tier exceeds the upper threshold, confirm and replace it cleanly.
+          if (ch.rawDroppedToZero && isDifferentSound && score >= upper) {
+            const pendingKey = incomingI18nKey || input.label;
+            const prevPendingKey = ch.pendingReplacement?.key;
+            const nextCount = prevPendingKey === pendingKey ? ch.pendingReplacement.count + 1 : 1;
+            ch.pendingReplacement = {
+              key: pendingKey,
+              label: input.label,
+              icon: incomingIcon,
+              i18nKey: incomingI18nKey,
+              isSimulated,
+              count: nextCount,
+            };
+
+            if (nextCount >= confirmFrames) {
+              this._emitTransition(tierId, FSM_STATES.ALERT_ACTIVE, FSM_STATES.COOLDOWN, ch, now);
+              this._resetEscalationEpisode(ch, now);
+
+              ch.state = FSM_STATES.ALERT_ACTIVE;
+              ch.activatedAt = now;
+              ch.silentSince = 0;
+              ch.verifyCount = confirmFrames;
+              ch.window = [score];
+              ch.smoothedScore = score;
+              ch.rawDroppedToZero = false;
+              ch.pendingReplacement = null;
+              ch.activeLabel = input.label;
+              ch.activeIcon = incomingIcon;
+              ch.activeI18nKey = incomingI18nKey;
+              ch.isSimulated = isSimulated;
+
+              replacedInActive = true;
+              newlyActivatedTiers.push(tierId);
+              deferredActiveTransitions.push({
+                tierId,
+                from: FSM_STATES.VERIFYING,
+                to: FSM_STATES.ALERT_ACTIVE,
+                ch,
+              });
+              break;
+            }
+          } else {
+            ch.pendingReplacement = null;
+          }
+
           // Hold-grace window (3.5s) + 4.0s complete silence requirement:
           // Keep ALERT_ACTIVE locked across brief dips between siren wails or alarm chirps.
           const signalStillActive = ch.smoothedScore >= lower || ch.rawScore >= lower;
@@ -285,6 +369,8 @@ export class AlertFSM {
               ch.cooldownUntil = now + this.cooldownMs;
               ch.cooldownReason = 'silence';
               ch.silentSince = 0;
+              ch.rawDroppedToZero = false;
+              ch.pendingReplacement = null;
             }
           }
           break;
@@ -302,6 +388,7 @@ export class AlertFSM {
               ch.state = FSM_STATES.ALERT_ACTIVE;
               ch.activatedAt = now;
               ch.verifyCount = 1;
+              ch.rawDroppedToZero = false;
             } else {
               ch.state = FSM_STATES.VERIFYING;
               ch.verifyCount = 1;
@@ -319,19 +406,65 @@ export class AlertFSM {
             ch.cooldownReason = null;
             ch.silentSince = 0;
             ch.isSimulated = false;
+            ch.rawDroppedToZero = false;
+            ch.pendingReplacement = null;
           }
           break;
         }
       }
 
-      if (ch.state !== prevState) {
-        this._emitTransition(tierId, prevState, ch.state, ch, now);
-        if (ch.state === FSM_STATES.COOLDOWN && prevState === FSM_STATES.ALERT_ACTIVE) {
+      if (!replacedInActive && ch.state !== prevState) {
+        if (ch.state === FSM_STATES.ALERT_ACTIVE) {
+          newlyActivatedTiers.push(tierId);
+          deferredActiveTransitions.push({
+            tierId,
+            from: prevState,
+            to: ch.state,
+            ch,
+          });
+        } else {
+          this._emitTransition(tierId, prevState, ch.state, ch, now);
+          if (ch.state === FSM_STATES.COOLDOWN && prevState === FSM_STATES.ALERT_ACTIVE) {
+            this._resetEscalationEpisode(ch, now);
+          }
+        }
+      }
+    }
+
+    // Cross-tier replacement: when another tier has a live active alert, expire any
+    // stale ALERT_ACTIVE channel whose raw confidence has already dropped to 0%.
+    const hasLiveActiveTier = TIER_ORDER.some((id) => {
+      const c = this.channels[id];
+      if (c.state !== FSM_STATES.ALERT_ACTIVE) return false;
+      return c.rawScore >= staleThreshold || newlyActivatedTiers.includes(id);
+    });
+
+    if (hasLiveActiveTier) {
+      for (const tierId of TIER_ORDER) {
+        const ch = this.channels[tierId];
+        if (
+          ch.state === FSM_STATES.ALERT_ACTIVE &&
+          ch.rawScore < staleThreshold &&
+          !newlyActivatedTiers.includes(tierId)
+        ) {
+          ch.state = FSM_STATES.COOLDOWN;
+          ch.cooldownUntil = now + this.cooldownMs;
+          ch.cooldownReason = 'silence';
+          ch.silentSince = 0;
+          ch.rawDroppedToZero = false;
+          ch.pendingReplacement = null;
+          this._emitTransition(tierId, FSM_STATES.ALERT_ACTIVE, FSM_STATES.COOLDOWN, ch, now);
           this._resetEscalationEpisode(ch, now);
         }
       }
+    }
 
-      this._updateEscalation(ch, now);
+    for (const item of deferredActiveTransitions) {
+      this._emitTransition(item.tierId, item.from, item.to, item.ch, now);
+    }
+
+    for (const tierId of TIER_ORDER) {
+      this._updateEscalation(this.channels[tierId], now);
     }
 
     const snapshot = this.getSnapshot(now);
@@ -447,6 +580,8 @@ export class AlertFSM {
           ch.cooldownUntil = now + this.cooldownMs;
           ch.cooldownReason = 'silence';
           ch.silentSince = 0;
+          ch.rawDroppedToZero = false;
+          ch.pendingReplacement = null;
           changed = true;
           this._emitTransition(tierId, prev, FSM_STATES.COOLDOWN, ch, now);
           this._resetEscalationEpisode(ch, now);
@@ -462,6 +597,8 @@ export class AlertFSM {
         ch.cooldownReason = null;
         ch.silentSince = 0;
         ch.isSimulated = false;
+        ch.rawDroppedToZero = false;
+        ch.pendingReplacement = null;
         changed = true;
         this._emitTransition(tierId, prev, FSM_STATES.IDLE, ch, now);
       }
@@ -539,6 +676,8 @@ export class AlertFSM {
         ch.window = [];
         ch.smoothedScore = 0;
         ch.rawScore = 0;
+        ch.rawDroppedToZero = false;
+        ch.pendingReplacement = null;
         changed = true;
         this._emitTransition(id, prev, FSM_STATES.COOLDOWN, ch, now);
       }
